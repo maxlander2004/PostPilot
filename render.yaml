@@ -35,6 +35,8 @@ services:
         sync: false
       - key: PAYSTACK_PLAN_USD
         sync: false
+      # Monthly prices: 5000 NGN and 5 USD by default (billing.py DEFAULT_PRICES).
+      # Optional overrides: PRICE_NGN and PRICE_USD.
     # Persistent disk (paid only on Render). Uncomment to keep the database,
     # media and master code across restarts and deploys, or add a disk in the
     # dashboard with mount path /var/data.

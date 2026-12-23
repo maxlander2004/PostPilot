@@ -101,8 +101,8 @@ the environment. Never commit real keys.
    verification.
 2. Developers → API Keys: copy the **Secret key** (`sk_live_…` or `sk_test_…`) and the
    **Public key** (`pk_…`).
-3. Subscriptions → Plans: create a monthly plan in **NGN** (default price 15,000) and, if
-   enabled on your account, a monthly plan in **USD** (default price 10). Copy each plan code
+3. Subscriptions → Plans: create a monthly plan in **NGN** (default price 5,000) and, if
+   enabled on your account, a monthly plan in **USD** (default price 5). Copy each plan code
    (`PLN_…`).
 4. Settings → API Keys & Webhooks: set the webhook URL to `https://YOUR-DOMAIN/api/billing/webhook`.
 5. Keys to supply: `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_PLAN_NGN`,
@@ -172,7 +172,7 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
 | `PAYSTACK_SECRET_KEY` | Paystack secret key. Empty = test mode. |
 | `PAYSTACK_PUBLIC_KEY` | Paystack public key. |
 | `PAYSTACK_PLAN_NGN`, `PAYSTACK_PLAN_USD` | Monthly Paystack plan codes (optional). |
-| `PRICE_NGN`, `PRICE_USD` | Shown monthly prices. Defaults 15000 and 10. |
+| `PRICE_NGN`, `PRICE_USD` | Optional monthly price overrides. Built-in defaults are 5000 and 5, set in one place: `billing.py` `DEFAULT_PRICES`. |
 | `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Optional AI copywriter. |
 | `JAMENDO_CLIENT_ID` | Optional free music source. |
 | `YOUTUBE_API_KEY`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_ACCESS_TOKEN` | YouTube trends and uploads. |

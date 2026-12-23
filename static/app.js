@@ -712,7 +712,8 @@
     renderTop();
     const me = state.me;
     const testMode = !!(state.meta && state.meta.billing && state.meta.billing.test_mode);
-    const prices = (state.meta && state.meta.billing && state.meta.billing.prices) || { NGN: 15000, USD: 10 };
+    // Prices come from /api/meta (server default in billing.py or env override).
+    const prices = (state.meta && state.meta.billing && state.meta.billing.prices) || {};
     const unlimited = me.unlimited;
     const expiry = me.plan_expires_at ? fmtDT(me.plan_expires_at) : '';
     view.innerHTML = `
@@ -775,8 +776,8 @@
       ['paystack_public_key', 'Paystack public key', 'pk_live_… or pk_test_…'],
       ['paystack_plan_ngn', 'Recurring plan code (NGN)', 'PLN_…'],
       ['paystack_plan_usd', 'Recurring plan code (USD)', 'PLN_…'],
-      ['price_ngn', 'Price per month (NGN)', '15000'],
-      ['price_usd', 'Price per month (USD)', '10'],
+      ['price_ngn', 'Price per month (NGN)', ''],
+      ['price_usd', 'Price per month (USD)', ''],
     ] },
     { title: 'AI copywriter (optional, OpenAI-compatible)', note: 'Any OpenAI-compatible endpoint works (OpenAI, OpenRouter, Groq…). Templates work without it.', fields: [
       ['ai_api_key', 'API key', 'sk-…'], ['ai_base_url', 'Base URL', 'https://api.openai.com/v1'], ['ai_model', 'Model', 'gpt-4o-mini'],
@@ -801,6 +802,7 @@
 
   function renderOwnerSettings(r) {
     const f = r.fields;
+    const priceDefaults = (state.meta && state.meta.billing && state.meta.billing.prices) || {};
     return `<form id="ownerSettings" class="stack">
       ${SETTING_GROUPS.map(g => `<div class="card">
         <h3>${esc(g.title)}</h3>
@@ -809,7 +811,8 @@
           const info = f[key] || { set: false, value: '', from_env: false };
           const plain = PLAIN_KEYS.includes(key);
           const value = plain ? esc(info.value) : '';
-          const placeholder = info.from_env ? `Set by environment variable (${info.value})` : info.set ? `Saved: ${info.value} — type to replace` : `Not set (e.g. ${ph || '…'})`;
+          const example = key === 'price_ngn' ? priceDefaults.NGN : key === 'price_usd' ? priceDefaults.USD : ph;
+          const placeholder = info.from_env ? `Set by environment variable (${info.value})` : info.set ? `Saved: ${info.value} — type to replace` : `Not set (e.g. ${example || '…'})`;
           return `<div class="field"><label for="set_${key}">${esc(label)}${info.from_env ? ' <span class="chip ok">from env</span>' : info.set ? ' <span class="chip ok">saved</span>' : ''}</label>
             <input id="set_${key}" data-key="${key}" type="text" value="${value}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false" ${info.from_env ? 'disabled' : ''}></div>`;
         }).join('')}

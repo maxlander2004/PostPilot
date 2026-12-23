@@ -15,7 +15,9 @@ import httpx
 import db
 
 PAYSTACK_API = "https://api.paystack.co"
-DEFAULT_PRICES = {"NGN": 15000, "USD": 10}
+# The single source of truth for the monthly price. Change these to update the app,
+# the landing page and the pricing page. PRICE_NGN / PRICE_USD can override them.
+DEFAULT_PRICES = {"NGN": 5000, "USD": 5}
 PLAN_DAYS = 30
 
 
