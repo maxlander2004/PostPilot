@@ -27,6 +27,7 @@ uvicorn main:app --host 0.0.0.0 --port 3000
 Open <http://localhost:3000> for the landing page, or <http://localhost:3000/app> for the app.
 
 - Data is stored in `./data` by default. Set `DATA_DIR` to use another folder (SQLite database `postpilot.db`, media, thumbnails, uploads, generated `master_code.txt`).
+- Set `DATABASE_URL` to a Postgres URL (for example free Neon) to store all tables in Postgres instead of SQLite. Leave it empty to keep SQLite. Video and thumbnail files still stay in `DATA_DIR`.
 - No system ffmpeg is needed: PostPilot uses system `ffmpeg` if found, otherwise the bundled
   binary from `imageio-ffmpeg`. You can also set `FFMPEG_BIN`.
 - Copy `.env.example` to `.env` and fill in what you have. You can also paste credentials in the
@@ -76,19 +77,47 @@ reads the `Dockerfile`. Set the same env vars by hand (see the table below).
 
 ### Data on Render (important)
 
-Render free web services lose their local disk on every restart and deploy. PostPilot keeps
-accounts, clients, plans and media in SQLite inside `DATA_DIR` (the Blueprint sets
-`DATA_DIR=/var/data`).
+Render free web services lose their local disk on every restart and deploy, and a free service
+sleeps after about 15 minutes with no traffic. Without an external database, PostPilot keeps
+accounts, clients, posts, payments, Settings-page keys and the master code in SQLite inside
+`DATA_DIR` (the Blueprint sets `DATA_DIR=/var/data`), so all of that is lost on the next restart.
 
-- **Free option:** the app works, but all accounts and data reset when the free service restarts
-  or redeploys. The first account becomes owner again after a reset.
-- **Keep data with a disk (paid):** add a Render Disk with mount path `/var/data`, or uncomment
-  the `disk:` block in `render.yaml`. No code change is needed because the app already reads
+- **Free and durable: Neon Postgres.** Set the `DATABASE_URL` env var in Render to a free Neon
+  Postgres connection string (steps below). All tables then live in Postgres, so they survive
+  restarts, deploys and sleep. Leave `DATABASE_URL` empty to use SQLite.
+- **Video files:** Postgres stores only the database rows. Rendered videos and thumbnails are
+  files in `DATA_DIR`; on the free plan those files are lost on restart. The post row stays,
+  but the player and download link show "file missing". Make the video again to fix it.
+- **Keep files too (paid):** add a Render Disk with mount path `/var/data`, or uncomment the
+  `disk:` block in `render.yaml`. No code change is needed because the app reads
   `DATA_DIR=/var/data`. If you change the mount path, change `DATA_DIR` to the same path.
-- **Free database instead?** A hosted Postgres (for example Neon or Supabase free tiers) would
-  survive restarts, but PostPilot uses SQLite directly and has no Postgres layer. Adding one
-  means new database code, so this build makes the disk path possible and leaves the choice
-  to the owner.
+
+### Create a free Neon Postgres database
+
+1. Go to <https://neon.com> (Neon Console) and sign up for the free plan.
+2. Click **New Project**. Name it `postpilot`. Pick a region near your Render region
+   (Render `frankfurt` pairs well with AWS `eu-central-1`).
+3. On the project page, open **Connect** (or **Connection Details**). Keep **Pooled
+   connection** on, and copy the full connection string. It looks like:
+   `postgresql://user:password@ep-xxx-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require`
+4. Open the Render dashboard → your `postpilot` service → **Environment** → **Add Environment
+   Variable**. Key: `DATABASE_URL`. Value: paste the Neon connection string. Click **Save**.
+   Render redeploys the service automatically.
+5. On the fresh database, sign up again with `akindediekola67@gmail.com`. That email is the
+   owner, so it gets unlimited access. Old data from the SQLite database does not move over by
+   itself.
+6. Add your keys as Render env vars (preferred, see below), or again in the Settings page.
+7. Check the **Logs** for the line `Database backend: postgres` at startup.
+
+You can also set the same `DATABASE_URL` in a local `.env` file to test Postgres before Render.
+
+### Env vars beat the Settings page
+
+At startup PostPilot loads env vars first, then the database. Every secret read checks the env
+var before the Settings page value, so `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`,
+`YOUTUBE_API_KEY` and the rest work on a brand-new empty database and take priority over saved
+Settings-page values. The Settings page still works for keys you do not set in the environment
+and shows which source is active. `MASTER_CODE` from env also wins over the stored master code.
 
 ## What the owner must create to go live
 
@@ -167,7 +196,8 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
 | `POSTPILOT_OWNER_EMAILS` | Comma-separated emails that are always owner/unlimited. |
 | `POSTPILOT_PUBLIC_URL` | Public HTTPS URL of the app. Needed for Instagram video fetch. |
 | `POSTPILOT_SECURE_COOKIES` | Set to `1` when served over HTTPS. |
-| `DATA_DIR` | Data folder: SQLite DB, media, uploads, `master_code.txt`. Default `./data`. On Render set `/var/data`. `POSTPILOT_DATA_DIR` still works as an alias. |
+| `DATABASE_URL` | Optional Postgres connection string (for example free Neon). Empty = SQLite in `DATA_DIR`. On Render paste the Neon URL here to keep all database tables across restarts. |
+| `DATA_DIR` | Data folder: SQLite DB (when `DATABASE_URL` is empty), media, uploads, `master_code.txt`. Default `./data`. On Render set `/var/data`. `POSTPILOT_DATA_DIR` still works as an alias. |
 | `MASTER_CODE` | Owner backup code. Generated and saved if empty. |
 | `PAYSTACK_SECRET_KEY` | Paystack secret key. Empty = test mode. |
 | `PAYSTACK_PUBLIC_KEY` | Paystack public key. |
@@ -207,7 +237,7 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
 
 ```
 main.py            FastAPI app: pages, all /api routes, paywall checks, scheduler
-db.py              SQLite schema, data folders, server-side settings, master code
+db.py              SQLite/Postgres adapter, schema, data folders, server-side settings, master code
 auth.py            Password hashing, sessions, plan labels
 billing.py         Paystack provider, Paddle placeholder, verify and webhook handling
 trends.py          Trends from Google/Reddit/YouTube + curated ideas + music picks
@@ -247,7 +277,17 @@ locked user, and viewed the clients list, client trends, maker, posts and result
 pricing pages. Screenshots are in `screenshots/`. The test database was deleted after the run, so
 the current `data/` folder is fresh: the first account that signs up becomes the owner.
 
+The same flow also ran against a local Postgres 16 server (started with `pgserver`, not Neon) on a
+fresh database: 86 checks passed across SQLite and Postgres, 0 failed. It covered every table
+(users, sessions, clients, posts, payments, app_settings, trend_cache), the Settings-page keys
+and master code stored in Postgres, a restart with the same database (data survives), and env
+keys winning over Settings-page values on both a populated and a fresh database.
+
 Known limits in this build:
+
+- Not tested against a real Neon database: Neon requires TLS and uses a pooled host. The local
+  Postgres test used a Unix socket without TLS. The same `psycopg` driver and URL format are used.
+- No migration of old SQLite rows into Postgres. A Neon database starts empty.
 
 - No post was sent to a real social account. No platform credentials were supplied.
 - Reddit returned HTTP 403 from this test machine. The app shows that source as unavailable and

@@ -1,10 +1,10 @@
 # Render Blueprint for PostPilot.
 # New > Blueprint in the Render dashboard, pick this repo, then Apply.
 #
-# Data: Render free web services have a short-lived local disk. Accounts, clients
-# and media live in SQLite under DATA_DIR, so they are lost on restart or deploy
-# unless a persistent disk is mounted at the same path (paid feature).
-# To keep data, add a disk with mount path /var/data (see the commented block).
+# Data: Render free web services have a short-lived local disk. Without a database,
+# accounts, clients, keys and payments live in SQLite under DATA_DIR, so they are
+# lost on restart or deploy. To keep data for free, set DATABASE_URL to a Neon
+# Postgres URL (see README). Or add a paid Render disk at /var/data.
 services:
   - type: web
     name: postpilot
@@ -17,6 +17,10 @@ services:
     envVars:
       - key: DATA_DIR
         value: /var/data
+      # Optional free Postgres (Neon). Leave empty to use SQLite in DATA_DIR.
+      # Example: postgresql://user:pass@ep-xxx-pooler.region.aws.neon.tech/neondb?sslmode=require
+      - key: DATABASE_URL
+        sync: false
       - key: POSTPILOT_OWNER_EMAILS
         value: akindediekola67@gmail.com
       - key: POSTPILOT_SECURE_COOKIES

@@ -29,19 +29,8 @@ import trends
 BASE_DIR = Path(__file__).resolve().parent
 
 
-def load_dotenv() -> None:
-    path = BASE_DIR / ".env"
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-load_dotenv()
+# Load .env and env vars before the database is opened or any secret is read.
+db.load_dotenv()
 db.init_db()
 db.ensure_dirs()
 
@@ -299,14 +288,12 @@ def signup(body: SignupIn, response: Response):
         count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
         is_owner = 1 if (count == 0 or email in auth.owner_emails()) else 0
         plan = "owner" if is_owner else "locked"
-        cur = conn.execute(
+        user = dict(conn.execute(
             "INSERT INTO users(email, password_hash, name, plan, is_owner, unlimited, created_at) "
-            "VALUES(?,?,?,?,?,?,?)",
+            "VALUES(?,?,?,?,?,?,?) RETURNING *",
             (email, auth.hash_password(body.password), body.name.strip()[:80], plan, is_owner, is_owner, db.now_iso()),
-        )
-        user_id = cur.lastrowid
-        token = auth.create_session(conn, user_id)
-        user = dict(conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+        ).fetchone())
+        token = auth.create_session(conn, user["id"])
     set_cookie(response, token)
     return {"user": auth.public_user(user), "message": "Welcome to PostPilot."}
 
@@ -372,15 +359,14 @@ def create_client(body: ClientIn, user: dict = Depends(require_paid)):
     accounts = {k: str(v).strip() for k, v in (body.accounts or {}).items() if k in ACCOUNT_KEYS and str(v).strip()}
     now = db.now_iso()
     with db.dbc() as conn:
-        cur = conn.execute(
+        c = dict(conn.execute(
             "INSERT INTO clients(user_id, name, business_desc, niche, style, timezone, country, posting_times, "
-            "platforms, accounts, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "platforms, accounts, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
             (user["id"], name[:100], body.business_desc.strip()[:800], body.niche.strip()[:120],
              body.style.strip()[:600], body.timezone.strip() or "Africa/Lagos",
              (body.country.strip().upper() or "NG")[:2], clean_times(body.posting_times),
              json.dumps(clean_platforms(body.platforms)), json.dumps(accounts), now, now),
-        )
-        c = dict(conn.execute("SELECT * FROM clients WHERE id=?", (cur.lastrowid,)).fetchone())
+        ).fetchone())
     return {"client": serialize_client(c)}
 
 
@@ -540,14 +526,13 @@ async def make_video(
     hashtags = pc.get("hashtags") or ""
     description = pc.get("description") or ""
     with db.dbc() as conn:
-        cur = conn.execute(
+        post = dict(conn.execute(
             "INSERT INTO posts(user_id, client_id, title, platform, caption, hashtags, description, copy_json, trend, "
-            "media_file, thumb_file, duration, bpm, music, status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "media_file, thumb_file, duration, bpm, music, status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
             (user["id"], client_id, title[:200], default_platform, caption_text[:2000], hashtags[:500],
              description[:4000], json.dumps(plain_copy), trend.strip()[:300], out_name, thumb_name,
              render["duration"], render["bpm"], render["music"], "ready", db.now_iso()),
-        )
-        post = dict(conn.execute("SELECT * FROM posts WHERE id=?", (cur.lastrowid,)).fetchone())
+        ).fetchone())
     return {"post": serialize_post(post, c["name"])}
 
 
@@ -850,8 +835,8 @@ async def billing_checkout(body: CheckoutIn, request: Request, user: dict = Depe
         raise HTTPException(status_code=502, detail=str(exc))
     with db.dbc() as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO payments(user_id, provider, reference, currency, amount, status, plan, created_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO payments(user_id, provider, reference, currency, amount, status, plan, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             (user["id"], "paystack", data["reference"], currency, data["amount"], "pending", "monthly", db.now_iso()),
         )
     return {"test_mode": False, **data}

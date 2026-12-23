@@ -282,8 +282,8 @@ def handle_webhook(conn, body: bytes, signature: str | None) -> tuple[int, str]:
             return 200, "activated"
         # Verification did not pass: record without activating.
         conn.execute(
-            "INSERT OR IGNORE INTO payments(user_id, provider, reference, currency, amount, status, plan, raw, created_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO payments(user_id, provider, reference, currency, amount, status, plan, raw, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             (user["id"], "paystack", reference, data.get("currency"), (data.get("amount") or 0) / 100,
              "unverified", "monthly", body.decode("utf-8", "ignore"), db.now_iso()),
         )

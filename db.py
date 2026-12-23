@@ -1,4 +1,11 @@
-"""PostPilot database helpers: SQLite schema, connections and server-side settings."""
+"""PostPilot database helpers: SQLite (default) or Postgres via DATABASE_URL,
+schema, connections and server-side settings.
+
+SQLite is used when DATABASE_URL is empty. When DATABASE_URL is set (for example
+a free Neon Postgres URL), the same SQL runs on Postgres through a small
+adapter: `?` placeholders become `%s`, rows come back as dicts, and the schema
+is created with Postgres types.
+"""
 import os
 import secrets
 import sqlite3
@@ -9,7 +16,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 
 
-def _load_dotenv() -> None:
+def load_dotenv() -> None:
     """Read .env before any module reads env vars (db is imported first)."""
     path = BASE_DIR / ".env"
     if not path.exists():
@@ -22,7 +29,7 @@ def _load_dotenv() -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-_load_dotenv()
+load_dotenv()
 
 # DATA_DIR is the main name. POSTPILOT_DATA_DIR is kept as an alias.
 DATA_DIR = Path(
@@ -146,6 +153,20 @@ CREATE INDEX IF NOT EXISTS idx_posts_client ON posts(client_id);
 CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id);
 """
 
+# Same tables for Postgres: auto-increment ids and 8-byte floats.
+PG_SCHEMA = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY").replace(
+    " REAL", " DOUBLE PRECISION"
+)
+
+
+def database_url() -> str:
+    """Postgres URL. Empty means SQLite."""
+    return (os.environ.get("DATABASE_URL") or "").strip()
+
+
+def use_postgres() -> bool:
+    return bool(database_url())
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -156,7 +177,47 @@ def ensure_dirs() -> None:
         d.mkdir(parents=True, exist_ok=True)
 
 
-def connect() -> sqlite3.Connection:
+class PgConnection:
+    """Small adapter so existing sqlite-style SQL and calls work on Postgres.
+
+    - `?` placeholders are sent as `%s`.
+    - Rows are dicts (column name -> value), like sqlite3.Row with string keys.
+    - execute() returns a cursor with fetchone/fetchall/rowcount.
+    """
+
+    def __init__(self, raw):
+        self._raw = raw
+
+    def execute(self, sql: str, params=()):
+        from psycopg.rows import dict_row
+
+        cur = self._raw.cursor(row_factory=dict_row)
+        cur.execute(sql.replace("?", "%s"), params if params else None)
+        return cur
+
+    def executescript(self, script: str) -> None:
+        for stmt in _split_sql(script):
+            self.execute(stmt)
+
+    def commit(self) -> None:
+        self._raw.commit()
+
+    def rollback(self) -> None:
+        self._raw.rollback()
+
+    def close(self) -> None:
+        self._raw.close()
+
+
+def _split_sql(script: str) -> list[str]:
+    return [part.strip() for part in script.split(";") if part.strip()]
+
+
+def connect():
+    if use_postgres():
+        import psycopg
+
+        return PgConnection(psycopg.connect(database_url(), connect_timeout=15))
     ensure_dirs()
     # check_same_thread=False: publish/stats helpers run in a worker thread with the request's
     # connection. Access is still one call at a time (awaited before the request continues).
@@ -178,14 +239,24 @@ def dbc():
 
 
 def init_db() -> None:
-    with dbc() as conn:
-        conn.executescript(SCHEMA)
+    if use_postgres():
+        with dbc() as conn:
+            conn.executescript(PG_SCHEMA)
+        print("[PostPilot] Database backend: postgres", flush=True)
+    else:
+        with dbc() as conn:
+            conn.executescript(SCHEMA)
+        print("[PostPilot] Database backend: sqlite", flush=True)
 
 
 # ---------------------------------------------------------------- settings
 
-def get_secret(key: str, conn: sqlite3.Connection | None = None) -> str:
-    """Return a server-side setting. Environment variables win over the DB."""
+def get_secret(key: str, conn=None) -> str:
+    """Return a server-side setting. Environment variables win over the DB.
+
+    The env var is read first, so it works even before the database is touched
+    and on a fresh database with empty app_settings.
+    """
     env_name = ENV_MAP.get(key, key.upper())
     env_val = (os.environ.get(env_name) or "").strip()
     if env_val:
@@ -201,7 +272,7 @@ def get_secret(key: str, conn: sqlite3.Connection | None = None) -> str:
             conn.close()
 
 
-def setting_source(key: str, conn: sqlite3.Connection) -> str:
+def setting_source(key: str, conn) -> str:
     env_name = ENV_MAP.get(key, key.upper())
     if (os.environ.get(env_name) or "").strip():
         return "env"
@@ -209,7 +280,7 @@ def setting_source(key: str, conn: sqlite3.Connection) -> str:
     return "db" if row and (row["value"] or "").strip() else ""
 
 
-def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+def set_setting(conn, key: str, value: str) -> None:
     if value:
         conn.execute(
             "INSERT INTO app_settings(key, value) VALUES(?, ?) "
@@ -220,7 +291,7 @@ def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
         conn.execute("DELETE FROM app_settings WHERE key=?", (key,))
 
 
-def get_master_code(conn: sqlite3.Connection) -> str:
+def get_master_code(conn) -> str:
     """Owner backup code. Env MASTER_CODE wins. Else stored, else generated once."""
     env_val = (os.environ.get("MASTER_CODE") or "").strip()
     if env_val:
