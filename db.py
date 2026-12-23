@@ -1,0 +1,238 @@
+"""PostPilot database helpers: SQLite schema, connections and server-side settings."""
+import os
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _load_dotenv() -> None:
+    """Read .env before any module reads env vars (db is imported first)."""
+    path = BASE_DIR / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
+
+# DATA_DIR is the main name. POSTPILOT_DATA_DIR is kept as an alias.
+DATA_DIR = Path(
+    os.environ.get("DATA_DIR") or os.environ.get("POSTPILOT_DATA_DIR") or str(BASE_DIR / "data")
+)
+MEDIA_DIR = DATA_DIR / "media"
+THUMB_DIR = DATA_DIR / "thumbs"
+UPLOAD_DIR = DATA_DIR / "uploads"
+WORK_DIR = DATA_DIR / "work"
+DB_PATH = Path(os.environ.get("POSTPILOT_DB", str(DATA_DIR / "postpilot.db")))
+
+# Env var that overrides each stored setting. Env always wins over the settings page.
+ENV_MAP = {
+    "paystack_secret_key": "PAYSTACK_SECRET_KEY",
+    "paystack_public_key": "PAYSTACK_PUBLIC_KEY",
+    "paystack_plan_ngn": "PAYSTACK_PLAN_NGN",
+    "paystack_plan_usd": "PAYSTACK_PLAN_USD",
+    "price_ngn": "PRICE_NGN",
+    "price_usd": "PRICE_USD",
+    "ai_api_key": "AI_API_KEY",
+    "ai_base_url": "AI_BASE_URL",
+    "ai_model": "AI_MODEL",
+    "jamendo_client_id": "JAMENDO_CLIENT_ID",
+    "youtube_api_key": "YOUTUBE_API_KEY",
+    "youtube_client_id": "YOUTUBE_CLIENT_ID",
+    "youtube_client_secret": "YOUTUBE_CLIENT_SECRET",
+    "youtube_access_token": "YOUTUBE_ACCESS_TOKEN",
+    "meta_app_id": "META_APP_ID",
+    "meta_app_secret": "META_APP_SECRET",
+    "instagram_access_token": "INSTAGRAM_ACCESS_TOKEN",
+    "instagram_user_id": "INSTAGRAM_USER_ID",
+    "tiktok_client_key": "TIKTOK_CLIENT_KEY",
+    "tiktok_client_secret": "TIKTOK_CLIENT_SECRET",
+    "tiktok_access_token": "TIKTOK_ACCESS_TOKEN",
+    "tiktok_open_id": "TIKTOK_OPEN_ID",
+    "paddle_api_key": "PADDLE_API_KEY",
+    "paddle_webhook_secret": "PADDLE_WEBHOOK_SECRET",
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    plan TEXT NOT NULL DEFAULT 'locked',
+    is_owner INTEGER NOT NULL DEFAULT 0,
+    unlimited INTEGER NOT NULL DEFAULT 0,
+    plan_expires_at TEXT,
+    currency TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS clients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    business_desc TEXT NOT NULL DEFAULT '',
+    niche TEXT NOT NULL DEFAULT '',
+    style TEXT NOT NULL DEFAULT '',
+    timezone TEXT NOT NULL DEFAULT 'Africa/Lagos',
+    country TEXT NOT NULL DEFAULT 'NG',
+    posting_times TEXT NOT NULL DEFAULT '09:00,18:00',
+    platforms TEXT NOT NULL DEFAULT '["tiktok","instagram","youtube"]',
+    accounts TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    client_id INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT 'tiktok',
+    caption TEXT NOT NULL DEFAULT '',
+    hashtags TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    copy_json TEXT NOT NULL DEFAULT '{}',
+    trend TEXT NOT NULL DEFAULT '',
+    media_file TEXT,
+    thumb_file TEXT,
+    duration REAL,
+    bpm INTEGER,
+    music TEXT,
+    status TEXT NOT NULL DEFAULT 'ready',
+    scheduled_at TEXT,
+    published_at TEXT,
+    platform_post_id TEXT,
+    stats TEXT NOT NULL DEFAULT '{}',
+    error TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    provider TEXT NOT NULL,
+    reference TEXT UNIQUE,
+    currency TEXT,
+    amount REAL,
+    status TEXT NOT NULL,
+    plan TEXT,
+    raw TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trend_cache (
+    key TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    fetched_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
+CREATE INDEX IF NOT EXISTS idx_posts_client ON posts(client_id);
+CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id);
+"""
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ensure_dirs() -> None:
+    for d in (DATA_DIR, MEDIA_DIR, THUMB_DIR, UPLOAD_DIR, WORK_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def connect() -> sqlite3.Connection:
+    ensure_dirs()
+    # check_same_thread=False: publish/stats helpers run in a worker thread with the request's
+    # connection. Access is still one call at a time (awaited before the request continues).
+    conn = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+@contextmanager
+def dbc():
+    conn = connect()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with dbc() as conn:
+        conn.executescript(SCHEMA)
+
+
+# ---------------------------------------------------------------- settings
+
+def get_secret(key: str, conn: sqlite3.Connection | None = None) -> str:
+    """Return a server-side setting. Environment variables win over the DB."""
+    env_name = ENV_MAP.get(key, key.upper())
+    env_val = (os.environ.get(env_name) or "").strip()
+    if env_val:
+        return env_val
+    own = conn is None
+    if own:
+        conn = connect()
+    try:
+        row = conn.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+        return (row["value"] or "").strip() if row else ""
+    finally:
+        if own:
+            conn.close()
+
+
+def setting_source(key: str, conn: sqlite3.Connection) -> str:
+    env_name = ENV_MAP.get(key, key.upper())
+    if (os.environ.get(env_name) or "").strip():
+        return "env"
+    row = conn.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+    return "db" if row and (row["value"] or "").strip() else ""
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    if value:
+        conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+    else:
+        conn.execute("DELETE FROM app_settings WHERE key=?", (key,))
+
+
+def get_master_code(conn: sqlite3.Connection) -> str:
+    """Owner backup code. Env MASTER_CODE wins. Else stored, else generated once."""
+    env_val = (os.environ.get("MASTER_CODE") or "").strip()
+    if env_val:
+        return env_val
+    row = conn.execute("SELECT value FROM app_settings WHERE key='master_code'").fetchone()
+    if row and row["value"]:
+        return row["value"]
+    code = "PP-" + secrets.token_hex(4).upper()
+    set_setting(conn, "master_code", code)
+    try:
+        ensure_dirs()
+        (DATA_DIR / "master_code.txt").write_text(code + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return code

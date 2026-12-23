@@ -1,0 +1,14 @@
+.git
+.gitignore
+.env
+data/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+screenshots/
+.vscode/
+.idea/
+.DS_Store

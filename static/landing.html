@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4f46e5">
+  <title>PostPilot — social media for every client, from one phone</title>
+  <meta name="description" content="PostPilot finds trends in any niche, makes vertical videos with beat-matched free music, writes captions and hashtags, and posts to TikTok, Instagram and YouTube on schedule.">
+  <link rel="icon" type="image/png" href="/static/img/favicon.png">
+  <link rel="apple-touch-icon" href="/static/img/icon-192.png">
+  <link rel="stylesheet" href="/static/styles.css">
+  <style>
+    .lp { background: #fff; }
+    .lp-nav { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: rgba(255,255,255,.94); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+    .lp-wrap { max-width: 1040px; margin: 0 auto; padding: 0 16px; }
+    .hero { background: radial-gradient(1200px 600px at 85% -10%, #4c1d95 0%, #1e1b4b 45%, #0f0d2e 100%); color: #fff; padding: 44px 0 56px; }
+    .hero-grid { display: grid; gap: 28px; align-items: center; grid-template-columns: 1fr; }
+    .hero h1 { font-size: clamp(2rem, 6.2vw, 3.4rem); margin: 12px 0; color: #fff; }
+    .hero p.lead { font-size: 1.06rem; color: #cfcdf0; max-width: 560px; }
+    .hero .kicker { display: inline-flex; align-items: center; gap: 8px; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.18); padding: 6px 12px; border-radius: 999px; font-size: .82rem; font-weight: 600; color: #e4e2ff; }
+    .hero .cta-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 20px; }
+    .btn.light { background: #fff; color: #1e1b4b; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+    .btn.outline { background: transparent; border: 1px solid rgba(255,255,255,.35); box-shadow: none; }
+    .hero small { display: block; margin-top: 12px; color: #a5a3d4; }
+    .phone { width: min(270px, 78vw); margin: 0 auto; background: #0b0a1f; border: 6px solid #2a265e; border-radius: 34px; padding: 12px; box-shadow: 0 30px 70px rgba(0,0,0,.45); transform: rotate(2deg); }
+    .phone .screen { background: linear-gradient(160deg, #4f46e5, #7c3aed 45%, #db2777); border-radius: 22px; aspect-ratio: 9 / 15.5; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; color: #fff; }
+    .phone .tag { align-self: flex-start; background: rgba(0,0,0,.3); padding: 4px 10px; border-radius: 999px; font-size: .74rem; font-weight: 700; }
+    .phone .cap { background: rgba(0,0,0,.36); border-radius: 12px; padding: 10px; font-size: .8rem; font-weight: 600; }
+    .phone .steps { display: grid; gap: 6px; }
+    .phone .steps span { background: rgba(255,255,255,.16); padding: 6px 10px; border-radius: 9px; font-size: .76rem; font-weight: 600; }
+    section.block { padding: 46px 0; }
+    section.block.alt { background: var(--bg); }
+    .sec-head { text-align: center; max-width: 660px; margin: 0 auto 26px; }
+    .sec-head p { color: var(--muted); }
+    .feat-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+    .feat { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+    .feat .ico { width: 40px; height: 40px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--brand-soft); color: var(--brand); font-weight: 800; margin-bottom: 10px; }
+    .feat h3 { margin-bottom: 4px; }
+    .feat p { color: var(--muted); font-size: .93rem; margin: 0; }
+    .steps4 { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); counter-reset: s; }
+    .step4 { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; position: relative; }
+    .step4::before { counter-increment: s; content: counter(s); display: inline-flex; width: 32px; height: 32px; border-radius: 50%; align-items: center; justify-content: center; background: var(--ink); color: #fff; font-weight: 800; margin-bottom: 10px; }
+    .step4 p { color: var(--muted); font-size: .93rem; margin: 0; }
+    .plan .cur { font-size: .8rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+    .faq { max-width: 720px; margin: 0 auto; }
+    .faq .card { margin-bottom: 10px; }
+    .faq h3 { font-size: .98rem; }
+    .faq p { margin: 0; color: var(--muted); font-size: .93rem; }
+    footer.lp-foot { padding: 30px 16px 44px; text-align: center; color: var(--muted); font-size: .88rem; border-top: 1px solid var(--line); background: var(--bg); }
+    @media (min-width: 820px) { .hero-grid { grid-template-columns: 1.15fr .85fr; } .hero { padding: 64px 0 76px; } }
+  </style>
+</head>
+<body class="lp">
+  <nav class="lp-nav">
+    <a class="brand" href="/"><img class="logo" src="/static/img/logo.png" alt="PostPilot logo"><span>PostPilot</span></a>
+    <div class="top-right">
+      <a class="btn ghost small" href="/app#/login">Log in</a>
+      <a class="btn small" href="/app#/signup">Start free</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div class="lp-wrap hero-grid">
+      <div>
+        <span class="kicker">Social media manager for agencies and multi-client owners</span>
+        <h1>Run social media for every client, from one phone.</h1>
+        <p class="lead">PostPilot finds what is trending in any niche, turns your clip into a vertical 1080×1920 video with beat-matched free music, writes the caption and hashtags for TikTok, Instagram and YouTube, and posts on schedule.</p>
+        <div class="cta-row">
+          <a class="btn light" href="/app#/signup">Start free →</a>
+          <a class="btn outline" href="#pricing">See pricing</a>
+        </div>
+        <small>No card needed to look around. {% if test_mode %}Payments are in test mode on this server.{% endif %}</small>
+      </div>
+      <div class="phone" aria-hidden="true">
+        <div class="screen">
+          <span class="tag">Ready to post · 20s · 1080×1920</span>
+          <div class="steps">
+            <span>1 · Trending now in your topic</span>
+            <span>2 · Clip cut to the beat</span>
+            <span>3 · Caption + hashtags written</span>
+            <span>4 · Posted to TikTok, Instagram, YouTube</span>
+          </div>
+          <div class="cap">“3 mistakes most people make with your topic — and the quick fix.”</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <section class="block" id="features">
+    <div class="lp-wrap">
+      <div class="sec-head">
+        <h2>Everything a client page needs</h2>
+        <p>One profile per business. Any topic, any niche, any country.</p>
+      </div>
+      <div class="feat-grid">
+        <div class="feat"><div class="ico">📈</div><h3>Trends for any niche</h3><p>Google Trends RSS, Reddit and YouTube trends (optional key), plus curated video ideas that always work. Each trend shows why it is rising, a video idea and a matching music pick.</p></div>
+        <div class="feat"><div class="ico">🎬</div><h3>Vertical video maker</h3><p>Upload a clip or use the free sample. PostPilot trims, crops to 1080×1920, adds a title card, captions and beat-synced cuts with ffmpeg. 15 to 30 seconds.</p></div>
+        <div class="feat"><div class="ico">🎵</div><h3>Beat-matched free music</h3><p>Jamendo free music when you add a key, with a built-in generated beat as a safe fallback. Cuts land on the beat of the chosen BPM.</p></div>
+        <div class="feat"><div class="ico">✍️</div><h3>Captions per platform</h3><p>Title, description and hashtags written for TikTok, Instagram and YouTube from the client's voice. Templates always work; add an AI key for better copy.</p></div>
+        <div class="feat"><div class="ico">🗓️</div><h3>Scheduled posting</h3><p>Set posting times per client (Africa/Lagos by default). The scheduler marks due posts, and you publish with one tap.</p></div>
+        <div class="feat"><div class="ico">📥</div><h3>Ready-to-post tray</h3><p>No connected account yet? Each post lands in the tray with a download link and copy-ready captions for every platform.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block alt">
+    <div class="lp-wrap">
+      <div class="sec-head"><h2>How it works</h2><p>From a blank page to a posted short video in four steps.</p></div>
+      <div class="steps4">
+        <div class="step4"><h3>Add a client</h3><p>Business name, what they sell, topic, voice and posting times.</p></div>
+        <div class="step4"><h3>Pick a trend</h3><p>See why it is rising, the video idea and the matching free music.</p></div>
+        <div class="step4"><h3>Make the video</h3><p>One tap turns your clip into a captioned vertical short with captions ready.</p></div>
+        <div class="step4"><h3>Schedule or tray</h3><p>Schedule a time, publish now, or download from the tray and post by hand.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="pricing">
+    <div class="lp-wrap">
+      <div class="sec-head">
+        <h2>Simple monthly pricing</h2>
+        <p>Pay with Paystack. Nigerian Naira or US Dollars. Cancel anytime.</p>
+      </div>
+      <div class="plans">
+        <div class="card plan">
+          <span class="cur">Nigeria · NGN</span>
+          <div class="price">₦{{ "{:,.0f}".format(pricing.NGN) }}<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span></div>
+          <ul>
+            <li>Unlimited clients</li>
+            <li>Trends, video maker, captions</li>
+            <li>Scheduling and ready-to-post tray</li>
+            <li>TikTok, Instagram and YouTube posting</li>
+            <li>Results page per client</li>
+          </ul>
+          <a class="btn block" href="/app#/signup">Start free, then subscribe</a>
+        </div>
+        <div class="card plan">
+          <span class="cur">International · USD</span>
+          <div class="price">${{ "{:,.0f}".format(pricing.USD) }}<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span></div>
+          <ul>
+            <li>Everything in the NGN plan</li>
+            <li>Pay with any USD card via Paystack</li>
+            <li>GBP and EUR with Paddle coming later</li>
+            <li>Same account, switch currency anytime</li>
+            <li>Owner account is always free</li>
+          </ul>
+          <a class="btn block ghost" href="/app#/signup">Start free, then subscribe</a>
+        </div>
+      </div>
+      {% if test_mode %}
+      <div class="banner warn" style="margin-top:16px">This server is in <b>test mode</b>: Paystack keys are not set yet. Sign up, open Pricing and use <b>Simulate payment</b> to try the paid flow. No real money moves.</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="block alt" id="faq">
+    <div class="lp-wrap faq">
+      <div class="sec-head"><h2>Questions</h2></div>
+      <div class="card"><h3>Do my client accounts need to be connected to use PostPilot?</h3><p>No. You can make videos, write captions and schedule today. Until an account is connected, posts go to the Ready to post tray with a download link and caption to copy.</p></div>
+      <div class="card"><h3>Is my paid access checked in the browser?</h3><p>No. Every paid feature is checked on the server. Even with the source code, nothing unlocks without a paid or owner account.</p></div>
+      <div class="card"><h3>Which platforms are supported?</h3><p>TikTok (Content Posting API), Instagram (Graph API, business account) and YouTube (Data API). Each platform needs its own developer app from you; the README explains exactly what to create.</p></div>
+      <div class="card"><h3>Can I use it on my phone?</h3><p>Yes. The whole app is built for a phone screen first, with a bottom tab bar and large tap targets. It installs to your home screen as an app too.</p></div>
+    </div>
+  </section>
+
+  <footer class="lp-foot">
+    <p><b>PostPilot</b> · Lagos, Nigeria · <a href="mailto:{{ owner_email }}">{{ owner_email }}</a></p>
+    <p>© 2026 PostPilot. Built by Maxlander68.</p>
+  </footer>
+</body>
+</html>

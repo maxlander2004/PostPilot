@@ -1,0 +1,44 @@
+# Render Blueprint for PostPilot.
+# New > Blueprint in the Render dashboard, pick this repo, then Apply.
+#
+# Data: Render free web services have a short-lived local disk. Accounts, clients
+# and media live in SQLite under DATA_DIR, so they are lost on restart or deploy
+# unless a persistent disk is mounted at the same path (paid feature).
+# To keep data, add a disk with mount path /var/data (see the commented block).
+services:
+  - type: web
+    name: postpilot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: frankfurt
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: POSTPILOT_OWNER_EMAILS
+        value: akindediekola67@gmail.com
+      - key: POSTPILOT_SECURE_COOKIES
+        value: "1"
+      # Set these in the Render dashboard after the first deploy.
+      # sync: false asks Render to prompt for the value.
+      - key: POSTPILOT_PUBLIC_URL
+        sync: false
+      - key: MASTER_CODE
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+      - key: PAYSTACK_PLAN_NGN
+        sync: false
+      - key: PAYSTACK_PLAN_USD
+        sync: false
+    # Persistent disk (paid only on Render). Uncomment to keep the database,
+    # media and master code across restarts and deploys, or add a disk in the
+    # dashboard with mount path /var/data.
+    # disk:
+    #   name: postpilot-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
