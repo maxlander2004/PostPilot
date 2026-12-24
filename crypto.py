@@ -13,7 +13,9 @@ import os
 from cryptography.fernet import Fernet
 
 PREFIX = "enc:v1:"
-TOKEN_ACCOUNT_KEYS = {"youtube_access_token", "instagram_access_token", "tiktok_access_token"}
+TOKEN_ACCOUNT_KEYS = {
+    "youtube_access_token", "youtube_refresh_token", "instagram_access_token", "tiktok_access_token",
+}
 TOKEN_SETTING_KEYS = set(TOKEN_ACCOUNT_KEYS)
 
 

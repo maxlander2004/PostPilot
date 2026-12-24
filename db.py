@@ -61,6 +61,8 @@ ENV_MAP = {
     "youtube_client_id": "YOUTUBE_CLIENT_ID",
     "youtube_client_secret": "YOUTUBE_CLIENT_SECRET",
     "youtube_access_token": "YOUTUBE_ACCESS_TOKEN",
+    "google_client_id": "GOOGLE_CLIENT_ID",
+    "google_client_secret": "GOOGLE_CLIENT_SECRET",
     "meta_app_id": "META_APP_ID",
     "meta_app_secret": "META_APP_SECRET",
     "instagram_access_token": "INSTAGRAM_ACCESS_TOKEN",
@@ -129,6 +131,11 @@ CREATE TABLE IF NOT EXISTS posts (
     platform_post_id TEXT,
     stats TEXT NOT NULL DEFAULT '{}',
     error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    claimed_at TEXT,
+    media_object_key TEXT,
+    thumb_object_key TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS payments (
@@ -162,6 +169,13 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     month TEXT NOT NULL,
     count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, month)
+);
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    client_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
 CREATE INDEX IF NOT EXISTS idx_posts_client ON posts(client_id);
@@ -253,14 +267,39 @@ def dbc():
         conn.close()
 
 
+# Columns added after the first release. Existing databases get them once.
+POST_EXTRA_COLUMNS = (
+    ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_attempt_at", "TEXT"),
+    ("claimed_at", "TEXT"),
+    ("media_object_key", "TEXT"),
+    ("thumb_object_key", "TEXT"),
+)
+
+
+def _ensure_columns(conn) -> None:
+    if use_postgres():
+        rows = conn.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name='posts'"
+        ).fetchall()
+        existing = {r["column_name"] for r in rows}
+    else:
+        existing = {r["name"] for r in conn.execute("PRAGMA table_info(posts)").fetchall()}
+    for name, ddl in POST_EXTRA_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE posts ADD COLUMN {name} {ddl}")
+
+
 def init_db() -> None:
     if use_postgres():
         with dbc() as conn:
             conn.executescript(PG_SCHEMA)
+            _ensure_columns(conn)
         print("[PostPilot] Database backend: postgres", flush=True)
     else:
         with dbc() as conn:
             conn.executescript(SCHEMA)
+            _ensure_columns(conn)
         print("[PostPilot] Database backend: sqlite", flush=True)
 
 

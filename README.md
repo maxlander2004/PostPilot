@@ -5,13 +5,18 @@ PostPilot is a multi-client social media manager for short vertical videos. It w
 For each client, PostPilot can:
 
 - Find trends for the client's niche (Google Trends, Reddit, YouTube, plus evergreen ideas).
-- Pick free music (Jamendo when a key is set, otherwise a built-in beat and free-library search picks).
+- Pick free music (a built-in local beat, the clip's own audio, or a music URL).
 - Make a real vertical video (1080x1920, 15-30 seconds, MP4 with H.264 video and AAC audio) with
   beat-matched cuts, a title card, captions, and a free sample clip or an uploaded clip.
 - Write per-platform copy and hashtags for TikTok, Instagram and YouTube.
 - Schedule posts. A background loop marks a scheduled post as **due** when its time comes.
+- Sign in to YouTube from a client (**Connect YouTube** / **Disconnect**). The refresh token is
+  stored encrypted, and the access token is refreshed before each upload. Hidden when Google keys are missing.
+- Auto publish due posts with retries and backoff from a protected cron endpoint (safe to call every minute).
 - Publish to TikTok, Instagram or YouTube when an account is connected. If no account is connected,
   the post goes to the **Ready to post** tray instead, where you can download the video.
+- Save finished videos to optional S3-compatible storage (Backblaze B2), and optional external
+  browser rendering behind `BROWSER_RENDER_URL`. Both fall back to the current local behaviour when unset.
 - Show a results page per client (counts by status, views/likes/comments when stats are connected).
 - Bill monthly in NGN and USD with Paystack. Without keys it runs in test mode.
 
@@ -166,17 +171,32 @@ the environment. Never commit real keys.
 Paystack verifies payments in two ways: the return page calls `/api/billing/verify`, and the
 webhook (`x-paystack-signature`, HMAC-SHA512) activates the plan. Activation is safe to repeat.
 
-### 2. Google / YouTube (uploads and optional trends)
+### 2. Google / YouTube (sign-in, uploads and optional trends)
 
 1. Go to Google Cloud Console, create a project, and enable **YouTube Data API v3**.
-2. Create an **API key** for trending videos (optional): `YOUTUBE_API_KEY`.
-3. Create an **OAuth client** (Web application) and add your redirect URL. Copy the client ID
-   and secret: `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`.
-4. Use OAuth with scope `https://www.googleapis.com/auth/youtube.upload` to get an access token
-   for the channel, and refresh it when it expires (`YOUTUBE_ACCESS_TOKEN`, or per client in the
-   client editor).
-5. Google may ask for an audit before uploads from unverified apps are public. Until then,
+2. Create an **API key** for trending videos and stats (optional): `YOUTUBE_API_KEY`.
+3. Create an **OAuth client** (type: **Web application**). Under **Authorized redirect URIs**,
+   add `https://YOUR-DOMAIN/api/oauth/youtube/callback` (exact match, for example
+   `https://postpilot.onrender.com/api/oauth/youtube/callback`). Copy the client ID and secret.
+   Set them in the server environment as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+   `TOKEN_ENCRYPTION_KEY` must also be set (the refresh token is encrypted with it).
+4. When all three are set, each client page shows **Connect YouTube**. Press it, sign in with
+   Google, and allow the `youtube.upload` scope. The app stores the refresh token and access
+   token encrypted and redirects back to the client page. **Disconnect YouTube** removes them.
+   If the keys are missing, the button and routes stay hidden/off (start/callback return 404).
+5. Before each upload, PostPilot uses the stored refresh token to get a fresh access token.
+   If Google refuses the refresh, the post fails with a clear message to connect again.
+6. The owner-only server access token (`YOUTUBE_ACCESS_TOKEN`, Settings page) still works as
+   before for the owner account. Normal users only use their own per-client tokens or sign-in.
+7. Google may ask for an audit before uploads from unverified apps are public. Until then,
    uploads can be limited to private.
+
+**Google limits (checked Dec 2026):** default quota is 100 `videos.insert` uploads per day per
+project (1 unit each) plus 100 `search.list` calls and 10,000 units per day for other methods
+(stats, etc.). Quotas reset at midnight Pacific Time. OAuth consent screens in **Testing** status
+with an External user type issue refresh tokens that expire after **7 days** (up to 100 test users).
+Move the app to **In production** to stop the weekly reconnect. Unverified projects that request
+sensitive scopes have a 100-user cap until Google verifies the app.
 
 ### 3. Meta / Instagram (Reels)
 
@@ -201,12 +221,101 @@ webhook (`x-paystack-signature`, HMAC-SHA512) activates the plan. Activation is 
    `TIKTOK_ACCESS_TOKEN`, `TIKTOK_OPEN_ID` (or per client in the client editor).
 5. Until the app is approved, TikTok keeps posts private or in review.
 
+### 5. Auto publish with retries and Upstash QStash (free)
+
+The endpoint `POST /api/cron/publish` publishes every due post. It needs `CRON_SECRET` in the
+server environment. Send the secret in either header:
+
+- `Authorization: Bearer <CRON_SECRET>` (preferred)
+- `X-Cron-Secret: <CRON_SECRET>`
+
+When `CRON_SECRET` is empty the endpoint is off (HTTP 503). A wrong or missing header gets HTTP
+401. The secret is never logged or returned in a response.
+
+**Exact Upstash QStash setup (free tier, no credit card):**
+
+1. Go to <https://console.upstash.com/qstash> and sign in or sign up. Do **not** add a payment
+   method: adding one moves all resources to paid plans. The free plan allows **1,000 messages a day**
+   and 10 active schedules. Each delivery attempt counts as one message.
+2. Set `CRON_SECRET` on Render (or your server) to a random long value. Example generator:
+   `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+3. In the QStash console open **Schedules** → **Create Schedule** (or use the API call below).
+   - **Destination URL:** `https://YOUR-DOMAIN/api/cron/publish`
+   - **Method:** `POST`
+   - **Cron expression:** `*/2 * * * *` (**every 2 minutes**) or `*/5 * * * *` (every 5 minutes).
+     The endpoint itself is safe to call every minute, but **every minute = 1,440 messages a day,
+     which is more than the free 1,000**. Every 2 minutes = 720/day; every 5 minutes = 288/day.
+   - **Header:** `Upstash-Forward-Authorization` with value `Bearer YOUR_CRON_SECRET`.
+     QStash strips the `Upstash-Forward-` prefix and sends it as `Authorization: Bearer …`.
+     You can use `Upstash-Forward-X-Cron-Secret: YOUR_CRON_SECRET` instead.
+   - **Body:** `{}` (JSON) or empty.
+4. Or create the schedule with one curl call (replace the token, domain and secret):
+
+```sh
+curl -X POST "https://qstash.upstash.io/v2/schedules/https://YOUR-DOMAIN/api/cron/publish" \
+  -H "Authorization: Bearer $QSTASH_TOKEN" \
+  -H "Upstash-Cron: */2 * * * *" \
+  -H "Upstash-Forward-Authorization: Bearer YOUR_CRON_SECRET" \
+  -H "Content-Type: application/json" -d '{}'
+```
+
+How retries work on the PostPilot side:
+
+- Each due post is claimed with one atomic database update, so two calls cannot publish the same
+  post twice. Calling again after a successful call publishes nothing.
+- A failed publish keeps the error on the post and retries up to 3 times (4 attempts in total)
+  with waits of 60 seconds, 5 minutes and 15 minutes. After the last attempt the post is marked
+  **failed** and the error stays visible.
+- A post that needs a manual tray (account not connected) goes to **Ready to post** and is not retried.
+- The endpoint returns HTTP 200 with a small summary (`processed`, `published`, `retrying`,
+  `failed`, `tray`), so QStash does not retry a completed batch.
+
+### 6. Object storage: Backblaze B2 (free 10 GB, no card for private buckets)
+
+Finished videos and thumbnails are saved to S3-compatible storage when these env vars are set:
+`B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `B2_ENDPOINT`, `B2_REGION`. When any is missing,
+videos stay on the local disk as before (`DATA_DIR/media`) and nothing breaks.
+
+1. Sign up at <https://www.backblaze.com/cloud-storage> (free, no card needed for private buckets;
+   public buckets ask for email/card verification).
+2. Create a **private** bucket (for example `postpilot-videos`). Note its **Endpoint**, for
+   example `https://s3.us-west-004.backblazeb2.com`; the region is `us-west-004`.
+3. Open **Application Keys** → **Add a New Application Key**. Allow access to that bucket only,
+   with **Read and Write** capability. Copy the **keyID** and **applicationKey** (shown once):
+   these are `B2_KEY_ID` and `B2_APP_KEY`. Do not use the master key.
+4. Set `B2_BUCKET`, `B2_ENDPOINT`, `B2_REGION` as well, then redeploy.
+5. The app uploads each finished video/thumbnail with an AWS Signature V4 PUT. Because the bucket
+   stays private, the API returns short-lived signed GET links (valid 7 days) for the player,
+   preview and download. The app key is never sent to the browser or logged.
+6. If an upload fails, the post still works from the local file; the storage field shows `local`.
+
+**Backblaze B2 free limits (checked Dec 2026):** first **10 GB storage free** (no time limit), free
+egress up to **3× your monthly average storage**, and Class A/B/C API calls (PUT, GET, list) are
+free. Above 10 GB storage is $6.95/TB per month; extra egress is $0.01/GB. No AWS SDK is installed;
+signing uses a small stdlib helper.
+
+### 7. Optional browser render worker (`BROWSER_RENDER_URL`)
+
+Free Render web services have **512 MB RAM and 0.1 CPU**, so a headless browser will not run there.
+PostPilot does **not** install a browser on the main server.
+
+- **When `BROWSER_RENDER_URL` is empty (default):** the Maker uses the current ffmpeg route. The
+  Maker page and Settings page say **server ffmpeg (BROWSER_RENDER_URL is not set)**.
+- **When `BROWSER_RENDER_URL` is set:** the Maker sends the render job to that URL and waits for
+  the MP4. The job is `POST` multipart/form-data with fields `file` (input clip), `title`,
+  `caption`, `duration`, `bpm`, `beat_cuts`, `template`, `voiceover_text`, `voice`. The worker
+  must reply HTTP 200 with the finished `video/mp4` bytes in the body (within 240 seconds).
+  The UI shows **browser render worker**. If the worker fails or returns no video, the app falls
+  back to local ffmpeg and the UI says so.
+- Run the worker on your own computer or any separate service. This repo ships no worker and no
+  paid service is required. No extra Python package is needed on the main server.
+
 ### Optional keys
 
 - `AI_API_KEY` (+ `AI_BASE_URL`, `AI_MODEL`): use an OpenAI-compatible model for the copywriter.
   Without it, a plain template copywriter writes the captions.
 - `GROQ_API_KEY`: optional Groq fallback for the AI script writer (free tier).
-- `PEXELS_API_KEY`: optional Pexels stock footage (feature stays off without a key).
+- `PEXELS_API_KEY`: optional Pexels stock footage (feature stays off without a key; Pexels paused new keys).
 
 ### Paddle (GBP / EUR, later)
 
@@ -229,9 +338,13 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
 | `PAYSTACK_PUBLIC_KEY` | Paystack public key. |
 | `PAYSTACK_PLAN_NGN`, `PAYSTACK_PLAN_USD` | Monthly Paystack plan codes (optional). |
 | `PRICE_NGN`, `PRICE_USD` | Optional monthly price overrides. Built-in defaults are 5000 and 5, set in one place: `billing.py` `DEFAULT_PRICES`. |
-| `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Optional AI copywriter. |
-| `JAMENDO_CLIENT_ID` | Optional free music source. |
-| `YOUTUBE_API_KEY`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_ACCESS_TOKEN` | YouTube trends and uploads. |
+| `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Optional AI script writer (Gemini OpenAI-compatible endpoint). |
+| `GROQ_API_KEY`, `PEXELS_API_KEY` | Optional Groq fallback and Pexels footage (off without keys). |
+| `YOUTUBE_API_KEY`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_ACCESS_TOKEN` | YouTube trends, stats and owner-only manual token. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth client for the **Connect YouTube** sign-in. Feature stays hidden/off when missing. Redirect URI: `https://YOUR-DOMAIN/api/oauth/youtube/callback`. |
+| `CRON_SECRET` | Secret for `POST /api/cron/publish`, sent as `Authorization: Bearer <secret>` or `X-Cron-Secret`. Empty = cron off. |
+| `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `B2_ENDPOINT`, `B2_REGION` | Optional Backblaze B2 storage for finished videos. Empty = local disk in `DATA_DIR/media`. |
+| `BROWSER_RENDER_URL` | Optional external browser render worker. Empty = local ffmpeg route (shown in the UI). |
 | `META_APP_ID`, `META_APP_SECRET`, `INSTAGRAM_USER_ID`, `INSTAGRAM_ACCESS_TOKEN` | Instagram Reels. |
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_ACCESS_TOKEN`, `TIKTOK_OPEN_ID` | TikTok posts. |
 | `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET` | Reserved for Paddle (not active yet). |
@@ -271,8 +384,12 @@ auth.py            Password hashing, sessions, plan labels
 billing.py         Paystack provider, Paddle placeholder, verify and webhook handling
 trends.py          Trends from Google/Reddit/YouTube + curated ideas + music picks
 copywriter.py      Per-platform copy: template, or AI when a key is set
-maker.py           ffmpeg video maker, title/caption overlays, beat generator
+maker.py           ffmpeg video maker, title/caption overlays, beat generator, optional worker route
 social.py          YouTube, Instagram and TikTok adapters, publish, stats
+youtube_oauth.py   YouTube sign-in: OAuth state, token exchange, encrypted refresh token, refresh before upload
+publish_jobs.py    Cron auto publish, atomic claim, retries with backoff, error recording
+storage.py         Optional Backblaze B2 S3 storage: SigV4 upload, signed GET links, local fallback
+browser_render.py  Optional browser render worker client behind BROWSER_RENDER_URL
 static/landing.html  Landing page (Jinja2)
 static/app.html      App shell
 static/app.js        App logic (hash router, no build step)
@@ -317,8 +434,19 @@ Phase 1 security tests are in `tests/` (`pytest tests`). They cover owner rules 
 never owner; master code grants owner; owner flag kept), login and master code rate limits,
 master code not logged, simulate payment only in dev mode, cancelled subscriptions keep access
 until `plan_expires_at`, owner-only server tokens, token encryption and one-time migration,
-missing-key refusal, and music URL blocking for internal addresses. They passed on SQLite and on
-a local Postgres 16 server (12 passed each).
+missing-key refusal, and music URL blocking for internal addresses.
+
+Phase 3 automation tests are in `tests/test_automation.py` and cover: YouTube sign-in hidden
+without Google keys or encryption key, the OAuth start redirect and params, one-time state,
+token exchange (mocked), encrypted refresh/access tokens at rest, refresh token hidden from the
+API, access-token refresh before upload (mocked adapter upload), disconnect, and cross-account
+isolation; cron auth (off without `CRON_SECRET`, 401 on wrong secret, no secret in responses),
+publishing due posts once, skipping future and already-published posts, retry backoff and final
+failure with error recorded, success after retry, and tray posts not retried; storage off keeping
+local disk, B2 SigV4 PUT headers (mocked HTTP), signed GET links, upload keys and failure
+fallback, serialized links and download redirect; browser worker off/on mode in `/api/meta`,
+mocked worker request, worker error, Maker choosing the worker, and fallback to ffmpeg.
+All tests passed on SQLite and on a local Postgres 16 server (**23 passed each**).
 
 Known limits in this build:
 
@@ -326,11 +454,21 @@ Known limits in this build:
   Postgres test used a Unix socket without TLS. The same `psycopg` driver and URL format are used.
 - No migration of old SQLite rows into Postgres. A Neon database starts empty.
 
+- No real YouTube upload and no real Google sign-in were tested. The token exchange, refresh
+  and upload adapter were mocked; no Google client ID or channel was supplied.
+- No real Upstash QStash call was made. Cron calls were tested with local HTTP requests and a
+  mocked publish function; the QStash schedule is documented above but not created.
+- No real Backblaze B2 upload was tested. The HTTP PUT and signed URLs were checked against a
+  mocked transport; no B2 bucket or key was supplied.
+- No real browser render worker was tested. The worker request and fallback were tested with a
+  mocked HTTP response and mocked Maker functions. The local ffmpeg route is unchanged and was
+  tested in Phase 1/2.
 - No post was sent to a real social account. No platform credentials were supplied.
 - Reddit returned HTTP 403 from this test machine. The app shows that source as unavailable and
   still returns curated ideas.
 - Without `YOUTUBE_API_KEY`, the YouTube trending source is skipped.
 - The free sample clip is generated locally (gradient + sine tone). Upload your own clip or connect an account for real content.
 - Pexels stock footage is used only when PEXELS_API_KEY is set, with a visible "Footage from Pexels" credit.
-- The scheduler marks due posts every 20 seconds but does not publish by itself. Press
-  **Publish now** on a due post.
+- The scheduler marks due posts every 20 seconds but does not publish by itself unless
+  `POST /api/cron/publish` is called with `CRON_SECRET` (for example by QStash every 2 or 5
+  minutes). You can always press **Publish now** on a due post.

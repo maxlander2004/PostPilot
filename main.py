@@ -4,6 +4,7 @@ Run:  uvicorn main:app --host 0.0.0.0 --port 3000
 All paid checks, credentials and platform API calls live on the server.
 """
 import asyncio
+import hmac
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import traceback
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -21,15 +22,19 @@ from starlette.concurrency import run_in_threadpool
 import auth
 import billing
 import ai
+import browser_render
 import copywriter
 import crypto
 import pexels
+import publish_jobs
+import storage
 import templates
 import db
 import maker
 import net
 import social
 import trends
+import youtube_oauth
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -54,18 +59,19 @@ def _migrate_tokens() -> None:
 _migrate_tokens()
 
 app = FastAPI(title="PostPilot", docs_url="/api/docs", redoc_url=None)
-templates = Jinja2Templates(directory=str(BASE_DIR / "static"))
+pages = Jinja2Templates(directory=str(BASE_DIR / "static"))
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 app.mount("/media", StaticFiles(directory=str(db.MEDIA_DIR)), name="media")
 app.mount("/thumbs", StaticFiles(directory=str(db.THUMB_DIR)), name="thumbs")
 
 PLATFORMS = ("tiktok", "instagram", "youtube")
 ACCOUNT_KEYS = (
-    "youtube_channel_id", "youtube_access_token",
+    "youtube_channel_id", "youtube_access_token", "youtube_refresh_token",
+    "youtube_token_expires_at", "youtube_oauth",
     "instagram_user_id", "instagram_access_token",
     "tiktok_open_id", "tiktok_access_token",
 )
-TOKEN_ACCOUNT_KEYS = {"youtube_access_token", "instagram_access_token", "tiktok_access_token"}
+TOKEN_ACCOUNT_KEYS = {"youtube_access_token", "youtube_refresh_token", "instagram_access_token", "tiktok_access_token"}
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 SAMPLE_CLIP = BASE_DIR / "static" / "samples" / "sample-big-buck-bunny.mp4"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -151,9 +157,30 @@ def clean_platforms(raw) -> list[str]:
     return out or list(PLATFORMS)
 
 
+def cron_secret() -> str:
+    return (os.environ.get("CRON_SECRET") or "").strip()
+
+
+def check_cron(request: Request) -> None:
+    """Allow only callers that know CRON_SECRET. The secret is never logged."""
+    secret = cron_secret()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Auto publish is not set up. Set CRON_SECRET on the server.")
+    supplied = ""
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        supplied = auth_header[7:].strip()
+    if not supplied:
+        supplied = (request.headers.get("x-cron-secret") or "").strip()
+    if not supplied or not hmac.compare_digest(supplied, secret):
+        raise HTTPException(status_code=401, detail="Invalid cron secret.")
+
+
 def mask_accounts(accounts: dict) -> dict:
     out = {}
     for k, v in (accounts or {}).items():
+        if k == "youtube_refresh_token":
+            continue  # never send the refresh token to the browser
         v = str(v or "")
         if k in TOKEN_ACCOUNT_KEYS and v:
             out[k] = MASK + v[-4:] if len(v) > 4 else MASK
@@ -183,6 +210,15 @@ def serialize_client(client: dict, user: dict | None = None, conn=None) -> dict:
 
 
 def serialize_post(post: dict, client_name: str | None = None) -> dict:
+    remote_media = ""
+    remote_thumb = ""
+    if storage.configured():
+        if post.get("media_object_key"):
+            remote_media = storage.presigned_get(post["media_object_key"])
+        if post.get("thumb_object_key"):
+            remote_thumb = storage.presigned_get(post["thumb_object_key"])
+    media_url = remote_media or (f"/media/{post['media_file']}" if post.get("media_file") else None)
+    thumb_url = remote_thumb or (f"/thumbs/{post['thumb_file']}" if post.get("thumb_file") else None)
     data = {
         "id": post["id"],
         "client_id": post["client_id"],
@@ -195,9 +231,10 @@ def serialize_post(post: dict, client_name: str | None = None) -> dict:
         "copy": _loads(post.get("copy_json"), {}),
         "trend": post["trend"],
         "media_file": post.get("media_file"),
-        "media_url": f"/media/{post['media_file']}" if post.get("media_file") else None,
-        "thumb_url": f"/thumbs/{post['thumb_file']}" if post.get("thumb_file") else None,
-        "download_url": f"/api/posts/{post['id']}/download" if post.get("media_file") else None,
+        "media_url": media_url,
+        "thumb_url": thumb_url,
+        "download_url": f"/api/posts/{post['id']}/download" if (post.get("media_file") or post.get("media_object_key")) else None,
+        "storage": "b2" if post.get("media_object_key") else "local",
         "duration": post.get("duration"),
         "bpm": post.get("bpm"),
         "music": post.get("music"),
@@ -207,6 +244,8 @@ def serialize_post(post: dict, client_name: str | None = None) -> dict:
         "platform_post_id": post.get("platform_post_id"),
         "stats": _loads(post.get("stats"), {}),
         "error": post.get("error"),
+        "attempts": post.get("attempts") or 0,
+        "next_attempt_at": post.get("next_attempt_at"),
         "created_at": post["created_at"],
     }
     return data
@@ -262,11 +301,15 @@ class MasterCodeIn(BaseModel):
     code: str
 
 
+class OAuthClientIn(BaseModel):
+    client_id: int
+
+
 # ------------------------------------------------------------------ pages
 
 @app.get("/", response_class=HTMLResponse)
 def landing(request: Request):
-    return templates.TemplateResponse(
+    return pages.TemplateResponse(
         name="landing.html", request=request,
         context={"pricing": billing.prices(), "test_mode": billing.test_mode(),
                  "simulate": billing.simulate_enabled()},
@@ -290,6 +333,15 @@ def meta():
         "billing": billing.public_config(),
         "public_url_set": bool(social.public_url()),
         "platforms": list(PLATFORMS),
+        "youtube_oauth": youtube_oauth.configured(),
+        "cron_configured": bool(cron_secret()),
+        "storage": {"configured": storage.configured(), "provider": "b2" if storage.configured() else "local"},
+        "render": {
+            "browser_worker": browser_render.available(),
+            "mode": browser_render.mode(),
+            "note": ("browser worker" if browser_render.available()
+                     else "server ffmpeg (BROWSER_RENDER_URL is not set)"),
+        },
     }
 
 
@@ -367,6 +419,69 @@ def me(user: dict | None = Depends(get_user_optional)):
     if not user:
         raise HTTPException(status_code=401, detail="Not logged in.")
     return {"user": auth.public_user(user)}
+
+
+# ------------------------------------------------------------------ YouTube sign-in
+
+def oauth_page(message: str, status_code: int = 400) -> HTMLResponse:
+    html = (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<title>PostPilot</title></head>"
+        "<body style='font-family:system-ui,sans-serif;padding:24px;line-height:1.5'>"
+        f"<h1>PostPilot</h1><p>{message}</p>"
+        "<p><a href='/app#/clients'>Back to the app</a></p></body></html>"
+    )
+    return HTMLResponse(html, status_code=status_code)
+
+
+@app.get("/api/oauth/youtube/start")
+def youtube_oauth_start(client_id: int, request: Request, user: dict = Depends(require_paid)):
+    if not youtube_oauth.configured():
+        raise HTTPException(status_code=404, detail="YouTube sign-in is not set up on this server.")
+    with db.dbc() as conn:
+        own_client(conn, user, client_id)
+        state = youtube_oauth.create_state(conn, user["id"], client_id)
+    redirect = youtube_oauth.redirect_uri(str(request.base_url))
+    return RedirectResponse(youtube_oauth.authorize_url(redirect, state), status_code=302)
+
+
+@app.get("/api/oauth/youtube/callback")
+def youtube_oauth_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    if not youtube_oauth.configured():
+        raise HTTPException(status_code=404, detail="YouTube sign-in is not set up on this server.")
+    if error:
+        return RedirectResponse("/app?youtube=denied#/clients", status_code=302)
+    with db.dbc() as conn:
+        saved = youtube_oauth.consume_state(conn, state)
+    if not saved:
+        return oauth_page("This YouTube sign-in link is old or already used. Open the app and press Connect YouTube again.")
+    client_pk = saved.get("client_id")
+    user_id = saved.get("user_id")
+    if not code:
+        return oauth_page("Google did not send a sign-in code. Try again from the app.")
+    redirect = youtube_oauth.redirect_uri(str(request.base_url))
+    tokens = youtube_oauth.exchange_code(code, redirect)
+    if not tokens:
+        return RedirectResponse(f"/app?youtube=error#/client/{client_pk}/trends", status_code=302)
+    try:
+        with db.dbc() as conn:
+            row = conn.execute("SELECT * FROM clients WHERE id=? AND user_id=?", (client_pk, user_id)).fetchone()
+            if not row:
+                return oauth_page("That client no longer exists.", status_code=404)
+            youtube_oauth.connect_client(conn, dict(row), tokens)
+    except crypto.CryptoError:
+        return RedirectResponse(f"/app?youtube=error#/client/{client_pk}/trends", status_code=302)
+    return RedirectResponse(f"/app?youtube=connected#/client/{client_pk}/trends", status_code=302)
+
+
+@app.post("/api/oauth/youtube/disconnect")
+def youtube_oauth_disconnect(body: OAuthClientIn, user: dict = Depends(require_paid)):
+    with db.dbc() as conn:
+        c = own_client(conn, user, body.client_id)
+        youtube_oauth.disconnect_client(conn, c)
+        c = dict(conn.execute("SELECT * FROM clients WHERE id=?", (c["id"],)).fetchone())
+        return {"client": serialize_client(c, user, conn), "message": "YouTube disconnected."}
 
 
 # ------------------------------------------------------------------ clients
@@ -577,21 +692,40 @@ async def make_video(
     thumb_name = f"post_{run_id}.jpg"
     out_path = db.MEDIA_DIR / out_name
     thumb_path = db.THUMB_DIR / thumb_name
+    renderer = "ffmpeg"
+    render_note = "server ffmpeg (BROWSER_RENDER_URL is not set)"
     try:
         vo_text = voiceover_text.strip()
         if voiceover.lower() in ("1", "true", "on", "yes") and not vo_text:
             vo_text = caption.strip() or title
-        render = await run_in_threadpool(
-            maker.make_video, upload_path, out_path, thumb_path, title, caption.strip(),
-            duration, int(bpm or 120), beat_cuts.lower() in ("1", "true", "on", "yes"),
-            music_url.strip() or None, (music_mode or "auto").strip(), db.WORK_DIR,
-            vo_text, voice.strip(), None, (template or "").strip(),
-        )
+        beats = beat_cuts.lower() in ("1", "true", "on", "yes")
+        render = None
+        if browser_render.available():
+            try:
+                render = await run_in_threadpool(
+                    maker.make_video_browser, upload_path, out_path, thumb_path, title, caption.strip(),
+                    duration, int(bpm or 120), beats, (template or "").strip(), vo_text, voice.strip(),
+                )
+                renderer = "browser"
+                render_note = "browser render worker"
+            except Exception:
+                render = None  # fall back to the local ffmpeg route
+        if render is None:
+            render = await run_in_threadpool(
+                maker.make_video, upload_path, out_path, thumb_path, title, caption.strip(),
+                duration, int(bpm or 120), beats,
+                music_url.strip() or None, (music_mode or "auto").strip(), db.WORK_DIR,
+                vo_text, voice.strip(), None, (template or "").strip(),
+            )
+            renderer = "ffmpeg"
+            render_note = ("browser worker failed; used server ffmpeg" if browser_render.available()
+                           else "server ffmpeg (BROWSER_RENDER_URL is not set)")
     except maker.MakerError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     finally:
         upload_path.unlink(missing_ok=True)
 
+    object_keys = await run_in_threadpool(storage.upload_post_media, run_id, out_path, thumb_path)
     plain_copy = _loads(copy_json, {})
     platforms = _loads(c.get("platforms"), list(PLATFORMS))
     default_platform = platforms[0] if platforms else "tiktok"
@@ -606,12 +740,14 @@ async def make_video(
     with db.dbc() as conn:
         post = dict(conn.execute(
             "INSERT INTO posts(user_id, client_id, title, platform, caption, hashtags, description, copy_json, trend, "
-            "media_file, thumb_file, duration, bpm, music, status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
+            "media_file, thumb_file, media_object_key, thumb_object_key, duration, bpm, music, status, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
             (user["id"], client_id, title[:200], default_platform, caption_text[:2000], hashtags[:500],
              description[:4000], json.dumps(plain_copy), trend.strip()[:300], out_name, thumb_name,
+             object_keys.get("media_object_key"), object_keys.get("thumb_object_key"),
              render["duration"], render["bpm"], render["music"], "ready", db.now_iso()),
         ).fetchone())
-    return {"post": serialize_post(post, c["name"])}
+    return {"post": serialize_post(post, c["name"]), "renderer": renderer, "render_note": render_note}
 
 
 # ------------------------------------------------------------------ posts
@@ -663,10 +799,14 @@ def delete_post(post_id: int, user: dict = Depends(require_paid)):
 def download_post(post_id: int, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         p = own_post(conn, user, post_id)
-    if not p.get("media_file"):
+    if not p.get("media_file") and not p.get("media_object_key"):
         raise HTTPException(status_code=404, detail="No video for this post.")
-    path = db.MEDIA_DIR / p["media_file"]
-    if not path.exists():
+    path = db.MEDIA_DIR / p["media_file"] if p.get("media_file") else None
+    if path is None or not path.exists():
+        if p.get("media_object_key") and storage.configured():
+            url = storage.presigned_get(p["media_object_key"])
+            if url:
+                return RedirectResponse(url, status_code=302)
         raise HTTPException(status_code=404, detail="Video file missing.")
     slug = re.sub(r"[^a-z0-9]+", "-", (p["title"] or "postpilot-video").lower()).strip("-")[:40] or "postpilot-video"
     return FileResponse(path, media_type="video/mp4", filename=f"{slug}-{p['id']}.mp4")
@@ -690,7 +830,8 @@ def schedule_post(post_id: int, body: ScheduleIn, user: dict = Depends(require_p
         platform = (body.platform or p["platform"] or "tiktok").lower()
         if platform not in PLATFORMS:
             raise HTTPException(status_code=400, detail="Pick TikTok, Instagram or YouTube.")
-        conn.execute("UPDATE posts SET scheduled_at=?, platform=?, status='scheduled', error=NULL WHERE id=? AND user_id=?",
+        conn.execute("UPDATE posts SET scheduled_at=?, platform=?, status='scheduled', error=NULL, "
+                     "attempts=0, next_attempt_at=NULL, claimed_at=NULL WHERE id=? AND user_id=?",
                      (when_utc, platform, post_id, user["id"]))
         p = dict(conn.execute("SELECT * FROM posts WHERE id=?", (post_id,)).fetchone())
         c = conn.execute("SELECT name FROM clients WHERE id=?", (p["client_id"],)).fetchone()
@@ -712,15 +853,18 @@ async def publish_post(post_id: int, body: PublishIn | None = None, user: dict =
         now = db.now_iso()
         if res["ok"]:
             conn.execute(
-                "UPDATE posts SET status='published', published_at=?, platform_post_id=?, error=NULL WHERE id=?",
+                "UPDATE posts SET status='published', published_at=?, platform_post_id=?, error=NULL, "
+                "attempts=attempts+1, next_attempt_at=NULL, claimed_at=NULL WHERE id=?",
                 (now, res["post_id"] or "", post_id),
             )
             msg = "Published to " + platform_label(p["platform"]) + "."
         elif res["tray"]:
-            conn.execute("UPDATE posts SET status='ready_to_post', error=?, published_at=NULL WHERE id=?", (res["error"], post_id))
+            conn.execute("UPDATE posts SET status='ready_to_post', error=?, published_at=NULL, "
+                         "next_attempt_at=NULL, claimed_at=NULL WHERE id=?", (res["error"], post_id))
             msg = res["error"] or "Moved to the Ready to post tray."
         else:
-            conn.execute("UPDATE posts SET status='failed', error=? WHERE id=?", (res["error"], post_id))
+            conn.execute("UPDATE posts SET status='failed', error=?, next_attempt_at=NULL, claimed_at=NULL WHERE id=?",
+                         (res["error"], post_id))
             msg = res["error"] or "Publish failed."
         updated = dict(conn.execute("SELECT * FROM posts WHERE id=?", (post_id,)).fetchone())
     return {"post": serialize_post(updated, c["name"]), "tray": bool(res["tray"]), "ok": bool(res["ok"]), "message": msg}
@@ -807,6 +951,13 @@ def scheduler_run(user: dict = Depends(require_user)):
     return {"marked_due": marked}
 
 
+@app.post("/api/cron/publish")
+async def cron_publish(request: Request):
+    """Publish every due post. Called by QStash or any cron with CRON_SECRET."""
+    check_cron(request)
+    return await run_in_threadpool(publish_jobs.run)
+
+
 async def scheduler_loop() -> None:
     while True:
         try:
@@ -823,6 +974,10 @@ async def on_startup() -> None:
     _migrate_tokens()
     print(f"[PostPilot] Billing test mode: {billing.test_mode()}", flush=True)
     print("[PostPilot] Master backup code is set. Enter it in the app (Settings) to unlock owner access.", flush=True)
+    print(f"[PostPilot] YouTube sign-in: {'on' if youtube_oauth.configured() else 'off'}; "
+          f"auto publish cron: {'on' if cron_secret() else 'off'}; "
+          f"video storage: {'B2' if storage.configured() else 'local disk'}; "
+          f"renderer: {browser_render.mode()}.", flush=True)
     asyncio.create_task(scheduler_loop())
 
 

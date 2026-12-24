@@ -484,4 +484,29 @@ def make_video(input_path: Path, out_path: Path, thumb_path: Path, title: str, c
 
     return {"duration": duration, "bpm": int(bpm or 120), "music": music_note,
             "beat_cuts": bool(beat_cuts), "size_bytes": out_path.stat().st_size,
-            "word_timings": vo_timings, "voice": voice or ""}
+            "word_timings": vo_timings, "voice": voice or "", "renderer": "ffmpeg"}
+
+
+def make_video_browser(input_path: Path, out_path: Path, thumb_path: Path, title: str, caption: str,
+                       duration: float = 20.0, bpm: int = 120, beat_cuts: bool = True,
+                       template: str = "", voiceover_text: str = "", voice: str = "") -> dict:
+    """Optional route: send the render job to BROWSER_RENDER_URL and save its MP4."""
+    import browser_render
+
+    data = browser_render.render_video(
+        input_path, title, caption, duration, bpm, beat_cuts, template, voiceover_text, voice
+    )
+    out_path.write_bytes(data)
+    info = probe(out_path)
+    if not info.get("has_video"):
+        raise MakerError("The render worker did not return a video.")
+    duration = max(15.0, min(30.0, float(duration or 20.0)))
+    thumb_at = min(1.2, max(0.1, info.get("duration") or 1.0), duration / 2)
+    try:
+        run_ffmpeg(["-ss", f"{thumb_at:.2f}", "-i", str(out_path), "-frames:v", "1",
+                    "-vf", "scale=540:960", "-q:v", "3", str(thumb_path)])
+    except Exception:
+        pass
+    return {"duration": duration, "bpm": int(bpm or 120), "music": "browser render",
+            "beat_cuts": bool(beat_cuts), "size_bytes": out_path.stat().st_size,
+            "word_timings": [], "voice": voice or "", "renderer": "browser"}

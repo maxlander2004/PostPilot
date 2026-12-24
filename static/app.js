@@ -11,7 +11,7 @@
 
   const state = {
     me: null, meta: null, trayCount: 0, clients: [], trends: null,
-    picked: null, makerCopy: null, makerPost: null, bootMessage: '',
+    picked: null, makerCopy: null, makerPost: null, makerRender: '', bootMessage: '',
   };
   let renderSeq = 0;
 
@@ -134,7 +134,7 @@
     const b = $('#logoutBtn');
     if (b) b.onclick = async () => {
       try { await api('/api/auth/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
-      state.me = null; state.clients = []; state.makerPost = null; state.picked = null; state.trayCount = 0;
+      state.me = null; state.clients = []; state.makerPost = null; state.makerCopy = null; state.makerRender = ''; state.picked = null; state.trayCount = 0;
       location.hash = '#/login'; render();
     };
   }
@@ -218,6 +218,27 @@
     </article>`;
   }
 
+  function ytConnectHtml(c, btnId) {
+    const yt = (c && c.connections && c.connections.youtube) || {};
+    if (!yt.connectable) return '';
+    return yt.oauth
+      ? `<div class="row" style="margin-top:8px"><span class="chip ok">YouTube connected</span><button class="btn ghost small" type="button" id="${btnId}">Disconnect YouTube</button></div>`
+      : `<div class="row" style="margin-top:8px"><span class="chip off">YouTube not connected</span><a class="btn soft small" href="/api/oauth/youtube/start?client_id=${c.id}">Connect YouTube</a></div>`;
+  }
+  function bindYtDisconnect(c, btnId) {
+    const b = document.getElementById(btnId);
+    if (!b || !c) return;
+    b.onclick = async () => {
+      if (!confirm('Disconnect YouTube for this client?')) return;
+      b.disabled = true;
+      try {
+        const res = await api('/api/oauth/youtube/disconnect', { method: 'POST', body: { client_id: c.id } });
+        toast(res.message || 'YouTube disconnected.', 'ok');
+        render();
+      } catch (e) { if (e.status !== 402) toast(e.detail || e.message, 'err'); b.disabled = false; }
+    };
+  }
+
   // ------------------------------------------------------------ client editor
   async function renderClientEdit(view, id, seq) {
     let c = null;
@@ -249,6 +270,7 @@
           <details>
             <summary>Connected social accounts (optional — leave empty to use the Ready to post tray)</summary>
             <p class="small muted">Paste account IDs and access tokens for this client. Tokens stay on the server, are masked when shown, and are never committed to git. The README explains how to get each one.</p>
+            ${c ? ytConnectHtml(c, 'ytDisconnectEdit') : ''}
             <div class="field"><label for="f_ytc">YouTube channel ID</label><input id="f_ytc" type="text" value="${esc(acc.youtube_channel_id || '')}" placeholder="UC…"></div>
             <div class="field"><label for="f_ytt">YouTube access token</label><input id="f_ytt" type="text" value="" placeholder="${esc(acc.youtube_access_token || 'Not set')}" autocomplete="off"></div>
             <div class="field"><label for="f_igu">Instagram business account ID</label><input id="f_igu" type="text" value="${esc(acc.instagram_user_id || '')}" placeholder="1784…"></div>
@@ -289,6 +311,7 @@
         btn.disabled = false; btn.textContent = c ? 'Save changes' : 'Create client';
       }
     };
+    bindYtDisconnect(c, 'ytDisconnectEdit');
     const del = $('#delClientBtn');
     if (del) del.onclick = async () => {
       if (!confirm(`Delete "${c.name}" and all of its posts and videos? This cannot be undone.`)) return;
@@ -313,12 +336,14 @@
           <span class="chip">${esc(c.posting_times)}</span>
           ${Object.entries(c.connections || {}).map(([k, v]) => `<span class="chip ${v.connected ? 'ok' : 'off'}">${pName(k)}: ${v.connected ? 'connected' : 'tray'}</span>`).join('')}
         </div>
+        ${ytConnectHtml(c, 'ytDisconnect')}
       </div>
       <div class="subtabs">
         ${tabs.map(([k, l]) => `<a class="subtab ${k === tab ? 'active' : ''}" href="#/client/${c.id}/${k}">${l}</a>`).join('')}
         <a class="subtab" href="#/client/${c.id}/edit">Edit</a>
       </div>
       <div id="tabBody"><div class="card empty">Loading…</div></div>`;
+    bindYtDisconnect(c, 'ytDisconnect');
     const body = $('#tabBody');
     if (tab === 'trends') return renderTrends(body, c, seq);
     if (tab === 'maker') return renderMaker(body, c, seq);
@@ -421,6 +446,7 @@
           </select></div>
         <button class="btn block" id="makeBtn">🎬 Make video (15–30s vertical)</button>
         <p class="hint" style="margin-top:8px">Rendering takes about 20–30 seconds. Output: 1080×1920 MP4 with title card, caption, music and beat cuts.</p>
+        <p class="hint" id="renderHint">Renderer: ${((state.meta && state.meta.render) || {}).browser_worker ? 'browser render worker' : 'server ffmpeg (BROWSER_RENDER_URL is not set)'}.</p>
       </div>`;
 
     if (copy) plats.forEach(p => {
@@ -514,8 +540,9 @@
         const r = await api('/api/maker', { method: 'POST', body: fd });
         if (seq !== renderSeq) return;
         state.makerPost = r.post;
+        state.makerRender = r.renderer || '';
         if (r.post.copy && r.post.copy.platforms) state.makerCopy = r.post.copy;
-        toast('Video is ready.', 'ok');
+        toast('Video is ready. ' + (r.renderer === 'browser' ? 'Rendered by the browser worker.' : 'Rendered by server ffmpeg.'), 'ok');
         renderMakerResult(body, c, r.post, seq);
       } catch (e) {
         if (e.status !== 402) toast(e.detail || e.message, 'err');
@@ -531,7 +558,7 @@
       <div class="card">
         <div class="row between"><h3 style="margin:0">Video ready 🎉</h3><span class="badge st-${post.status}">${statusLabel(post.status)}</span></div>
         <div class="video-frame" style="margin:12px 0"><video controls playsinline preload="metadata" poster="${post.thumb_url || ''}" src="${post.media_url}"></video></div>
-        <p class="small muted">${esc(post.title)}<br>${Math.round(post.duration || 0)}s · 1080×1920 · ${esc(post.music || '')}${post.bpm ? ` · ${post.bpm} BPM beat sync` : ''}${post.scheduled_at ? `<br><b>Scheduled:</b> ${esc(fmtDT(post.scheduled_at))} on ${pName(post.platform)}` : ''}${post.published_at ? `<br><b>Posted:</b> ${esc(fmtDT(post.published_at))}` : ''}</p>
+        <p class="small muted">${esc(post.title)}<br>${Math.round(post.duration || 0)}s · 1080×1920 · ${esc(post.music || '')}${post.bpm ? ` · ${post.bpm} BPM beat sync` : ''}${state.makerRender ? ` · rendered by ${state.makerRender === 'browser' ? 'browser worker' : 'server ffmpeg'}` : ''}${post.scheduled_at ? `<br><b>Scheduled:</b> ${esc(fmtDT(post.scheduled_at))} on ${pName(post.platform)}` : ''}${post.published_at ? `<br><b>Posted:</b> ${esc(fmtDT(post.published_at))}` : ''}</p>
         <div class="row"><a class="btn" href="${post.download_url}" download>⬇ Download MP4</a><button class="btn ghost" id="makeAnother">Make another</button><a class="btn ghost" href="#/client/${c.id}/posts">All posts</a></div>
         ${post.error ? `<p class="small" style="color:var(--warn);margin:10px 0 0">${esc(post.error)}</p>` : ''}
       </div>
@@ -553,7 +580,7 @@
       ${renderCopyDetails(post, false)}`;
     bindCopy(body);
     const ma = $('#makeAnother');
-    if (ma) ma.onclick = () => { state.makerPost = null; state.makerCopy = null; state.picked = null; renderMaker(body, c, seq); };
+    if (ma) ma.onclick = () => { state.makerPost = null; state.makerCopy = null; state.makerRender = ''; state.picked = null; renderMaker(body, c, seq); };
     const sb = $('#schedBtn');
     if (sb) sb.onclick = async () => {
       const platform = $('#p_platform').value, when = $('#p_when').value;
@@ -802,7 +829,7 @@
     { title: 'Pexels stock footage (optional)', note: 'Stays off without a key. New Pexels keys paused as of 19 Dec 2026.', fields: [
       ['pexels_api_key', 'Pexels API key', ''],
     ] },
-    { title: 'YouTube Data API (trends, upload, stats)', note: 'Upload uses an OAuth access token (from your Google OAuth client) pasted here or per client. The API key is for trending and stats.', fields: [
+    { title: 'YouTube Data API (trends, upload, stats)', note: 'The Connect YouTube button on a client uses GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET from the server environment (Google Cloud OAuth client, redirect URL https://YOUR-DOMAIN/api/oauth/youtube/callback). The API key is for trending and stats. The access token field is for owner-only manual use.', fields: [
       ['youtube_api_key', 'API key', 'AIza…'], ['youtube_client_id', 'OAuth client ID', '…apps.googleusercontent.com'], ['youtube_client_secret', 'OAuth client secret', 'GOCSPX-…'], ['youtube_access_token', 'Default upload access token', 'ya29…'],
     ] },
     { title: 'Instagram Graph API (Meta, business account)', note: 'Needs an Instagram professional account linked to a Facebook Page, and a long-lived token with instagram_content_publish + instagram_manage_insights. Your server must have a public HTTPS URL (POSTPILOT_PUBLIC_URL).', fields: [
@@ -870,6 +897,12 @@
         </form>
         <p class="hint" style="margin-top:8px">The master code makes this account the owner with unlimited access. Find it in the <code>MASTER_CODE</code> setting or in <code>data/master_code.txt</code>. It is never shown in the server log.</p>
       </div>
+      ${me.is_owner ? `<div class="card"><h3>Automation status</h3><div class="row">
+        <span class="chip ${(state.meta && state.meta.youtube_oauth) ? 'ok' : 'off'}">YouTube sign-in: ${(state.meta && state.meta.youtube_oauth) ? 'on' : 'off'}</span>
+        <span class="chip ${(state.meta && state.meta.cron_configured) ? 'ok' : 'off'}">Auto publish cron: ${(state.meta && state.meta.cron_configured) ? 'on' : 'off'}</span>
+        <span class="chip ${(state.meta && state.meta.storage && state.meta.storage.configured) ? 'ok' : 'off'}">Video storage: ${(state.meta && state.meta.storage && state.meta.storage.configured) ? 'Backblaze B2' : 'local disk'}</span>
+        <span class="chip ${(state.meta && state.meta.render && state.meta.render.browser_worker) ? 'ok' : 'off'}">Renderer: ${esc((state.meta && state.meta.render && state.meta.render.mode) || 'server ffmpeg')}</span>
+      </div><p class="hint" style="margin-top:8px">Set GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET for YouTube sign-in, CRON_SECRET for auto publish, B2_KEY_ID / B2_APP_KEY / B2_BUCKET / B2_ENDPOINT / B2_REGION for storage, and BROWSER_RENDER_URL for the browser worker in the server environment.</p></div>` : ''}
       ${r.fields ? renderOwnerSettings(r) : `<div class="card"><h3>Server credentials</h3><p class="small muted">Only the owner account can view or change platform keys. They are stored on the server only, never in the browser code and never in git.</p></div>`}`;
     $('#masterForm').onsubmit = async (ev) => {
       ev.preventDefault();
@@ -933,6 +966,13 @@
         } catch (e) { toast(e.detail || 'Could not verify payment.', 'err'); }
       }
       history.replaceState(null, '', '/app' + (location.hash || '#/pricing'));
+    }
+    const yt = params.get('youtube');
+    if (yt) {
+      if (yt === 'connected') toast('YouTube connected. Uploads can use it now.', 'ok');
+      else if (yt === 'denied') toast('YouTube sign-in was cancelled.', 'err');
+      else toast('YouTube sign-in failed. Try again.', 'err');
+      history.replaceState(null, '', '/app' + (location.hash || '#/clients'));
     }
     if (state.me) await refreshTrayCount();
     window.addEventListener('hashchange', render);

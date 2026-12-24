@@ -6,6 +6,7 @@ copy-ready captions. Nothing here is called in the build tests.
 """
 import json
 import os
+import secrets
 import time
 from pathlib import Path
 
@@ -13,6 +14,8 @@ import httpx
 
 import crypto
 import db
+import storage
+import youtube_oauth
 
 UA = {"User-Agent": "PostPilot/1.0"}
 TOKEN_SETTING_KEYS = {"youtube_access_token", "instagram_access_token", "tiktok_access_token"}
@@ -301,7 +304,9 @@ def public_url() -> str:
 def connection_status(client: dict, settings: dict) -> dict:
     accounts = _accounts(client)
     return {
-        "youtube": {"connected": bool(cred(accounts, settings, "youtube_access_token")),
+        "youtube": {"connected": bool(cred(accounts, settings, "youtube_access_token") or accounts.get("youtube_refresh_token")),
+                    "oauth": bool(accounts.get("youtube_refresh_token")),
+                    "connectable": youtube_oauth.configured(),
                     "needs": "YouTube access token"},
         "instagram": {"connected": bool(cred(accounts, settings, "instagram_access_token") and cred(accounts, settings, "instagram_user_id")),
                       "needs": "Instagram business account ID + access token"},
@@ -317,11 +322,30 @@ def publish(conn, post: dict, client: dict, user: dict | None = None) -> dict:
         return _tray("Choose a platform before publishing. The post is in the tray.")
     if not post.get("media_file"):
         return _fail("This post has no video file yet. Make a video first.")
+    if platform == "youtube":
+        # Refresh the Google access token before each upload when signed in.
+        client, refresh_error = youtube_oauth.refresh_client_token(conn, client)
+        if refresh_error:
+            return _fail(refresh_error)
     media_path = db.MEDIA_DIR / post["media_file"]
+    temp_download: Path | None = None
+    if not media_path.exists() and post.get("media_object_key") and storage.configured():
+        temp_download = db.WORK_DIR / f"dl_{secrets.token_hex(4)}.mp4"
+        if storage.download_object(post["media_object_key"], temp_download):
+            media_path = temp_download
+        else:
+            temp_download = None
     if not media_path.exists():
         return _fail("The video file is missing on the server. Make the video again.")
     settings = load_settings(conn, user)
-    return adapter.publish(post, client, settings, media_path, public_url())  # type: ignore[attr-defined]
+    try:
+        return adapter.publish(post, client, settings, media_path, public_url())  # type: ignore[attr-defined]
+    finally:
+        if temp_download is not None:
+            try:
+                temp_download.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def refresh_stats(conn, posts: list[dict], client: dict, user: dict | None = None) -> int:
