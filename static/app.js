@@ -161,7 +161,7 @@
       <div class="auth-wrap"><div class="card auth-card">
         <img class="logo-big" src="/static/img/icon-192.png" alt="PostPilot">
         <h1>${isSignup ? 'Create your PostPilot account' : 'Welcome back'}</h1>
-        <p class="muted small">${isSignup ? 'The first account on a new server becomes the owner (free, unlimited). Other accounts start on the free preview until they subscribe.' : 'Log in to manage your clients.'}</p>
+        <p class="muted small">${isSignup ? 'New accounts start on the free preview. Subscribe to unlock, or enter the owner master code in Settings if this is the owner.' : 'Log in to manage your clients.'}</p>
         <form id="authForm">
           ${isSignup ? `<div class="field"><label for="a_name">Your name</label><input id="a_name" type="text" autocomplete="name" placeholder="e.g. Max"></div>` : ''}
           <div class="field"><label for="a_email">Email</label><input id="a_email" type="email" required autocomplete="email" placeholder="you@business.com"></div>
@@ -692,7 +692,7 @@
   }
 
   // ------------------------------------------------------------ pricing
-  function planCard(cur, amount, label, unlimited, testMode) {
+  function planCard(cur, amount, label, unlimited, testMode, canSim) {
     const sym = cur === 'NGN' ? '₦' : '$';
     const num = Number(amount || 0);
     const shown = cur === 'NGN' ? Math.round(num).toLocaleString() : (Number.isInteger(num) ? String(num) : num.toFixed(2));
@@ -701,8 +701,9 @@
       <div class="price">${sym}${shown}<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span></div>
       <ul><li>Unlimited clients, any niche</li><li>Trends + video maker</li><li>Auto captions per platform</li><li>Scheduling + ready-to-post tray</li><li>Posting to TikTok, Instagram, YouTube</li></ul>
       ${unlimited ? `<button class="btn ghost block" disabled>Unlimited access active</button>`
-        : testMode ? `<button class="btn block" data-sim="${cur}">Simulate payment (${cur})</button>`
-          : `<button class="btn block" data-buy="${cur}">Subscribe with Paystack (${cur})</button>`}
+        : testMode && canSim ? `<button class="btn block" data-sim="${cur}">Simulate payment (${cur})</button>`
+          : testMode ? `<button class="btn ghost block" disabled>Payments not set up yet</button>`
+            : `<button class="btn block" data-buy="${cur}">Subscribe with Paystack (${cur})</button>`}
     </div>`;
   }
   async function renderPricing(view, seq) {
@@ -712,6 +713,7 @@
     renderTop();
     const me = state.me;
     const testMode = !!(state.meta && state.meta.billing && state.meta.billing.test_mode);
+    const canSim = !!(state.meta && state.meta.billing && state.meta.billing.simulate);
     // Prices come from /api/meta (server default in billing.py or env override).
     const prices = (state.meta && state.meta.billing && state.meta.billing.prices) || {};
     const unlimited = me.unlimited;
@@ -724,12 +726,12 @@
           <span class="pill ${unlimited ? 'owner' : me.active ? 'pro' : 'locked'}">${esc(me.plan_label)}</span>
         </div>
       </div>
-      ${testMode ? `<div class="banner warn"><b>TEST MODE.</b> Paystack keys are not set on this server. Use <b>Simulate payment</b> below to try the paid flow. No real money moves and nothing is charged.</div>` : ''}
+      ${testMode ? `<div class="banner warn"><b>TEST MODE.</b> Paystack keys are not set on this server yet. ${canSim ? 'Local dev mode is on: use <b>Simulate payment</b> below to try the paid flow. No real money moves.' : 'Payments are not available right now.'}</div>` : ''}
       ${unlimited ? `<div class="banner ok">🎉 This account has <b>unlimited access</b> (owner account or master code). You do not need to pay.</div>` : ''}
       ${me.plan === 'active' && !unlimited && expiry ? `<div class="banner ok">Your Pro plan is active until <b>${esc(expiry)}</b>. Paying again adds 30 more days from the end date.</div>` : ''}
       <div class="plans">
-        ${planCard('NGN', prices.NGN, 'Nigeria · Naira', unlimited, testMode)}
-        ${planCard('USD', prices.USD, 'International · US Dollars', unlimited, testMode)}
+        ${planCard('NGN', prices.NGN, 'Nigeria · Naira', unlimited, testMode, canSim)}
+        ${planCard('USD', prices.USD, 'International · US Dollars', unlimited, testMode, canSim)}
       </div>
       <div class="card" style="margin-top:12px">
         <div class="row between">
@@ -851,7 +853,7 @@
           <div class="field grow" style="margin:0"><label for="s_master">Master backup code (owner)</label><input id="s_master" type="password" placeholder="Enter the owner master code" autocomplete="off"></div>
           <button class="btn" type="submit" style="align-self:flex-end">Unlock unlimited</button>
         </form>
-        <p class="hint" style="margin-top:8px">The master code unlocks unlimited access on this account. Find it in MASTER_CODE (.env), the server log, or <code>data/master_code.txt</code>.</p>
+        <p class="hint" style="margin-top:8px">The master code makes this account the owner with unlimited access. Find it in the <code>MASTER_CODE</code> setting or in <code>data/master_code.txt</code>. It is never shown in the server log.</p>
       </div>
       ${r.fields ? renderOwnerSettings(r) : `<div class="card"><h3>Server credentials</h3><p class="small muted">Only the owner account can view or change platform keys. They are stored on the server only, never in the browser code and never in git.</p></div>`}`;
     $('#masterForm').onsubmit = async (ev) => {

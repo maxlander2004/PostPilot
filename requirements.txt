@@ -6,3 +6,4 @@ httpx
 pillow
 imageio-ffmpeg
 psycopg[binary]
+cryptography

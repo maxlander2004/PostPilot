@@ -35,20 +35,44 @@ Open <http://localhost:3000> for the landing page, or <http://localhost:3000/app
 
 ### Owner account and backup code
 
-- The **first account** that signs up becomes the owner: unlimited access, never billed.
-- Also, any email in `POSTPILOT_OWNER_EMAILS` (default `akindediekola67@gmail.com`) becomes the
-  owner when it signs up or logs in.
-- Backup: a secret **master code** unlocks unlimited access on any account. Set `MASTER_CODE` in
-  the environment, or let PostPilot generate one at first start. The generated code is printed in
-  the server log and saved to `data/master_code.txt`. Enter it in the app under **Settings →
-  Master code** (or `POST /api/settings/master-code`).
+- New accounts always start on the free preview. Signing up does not make an account owner.
+- Only the secret **master code** grants owner access: enter it in the app under **Settings →
+  Master code** (or `POST /api/settings/master-code`). That account then has owner access
+  (unlimited, never billed) and can open server settings.
+- Set `MASTER_CODE` in the environment, or let PostPilot generate one at first start. A generated
+  code is saved to `data/master_code.txt` and is **never printed in the server log**. Keep a copy
+  somewhere safe.
+- Accounts that already had the owner flag keep it. There is no email-based owner rule.
+- Login and master code attempts are rate-limited per account and IP (login: 10 tries per 15
+  minutes; master code: 5 tries per 15 minutes).
+
+### Social token encryption
+
+- Social platform tokens (YouTube, Instagram, TikTok) are encrypted in the database with a Fernet
+  key from `TOKEN_ENCRYPTION_KEY`. Generate a key with:
+  `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
+- Plain-text tokens saved before this change are encrypted once at startup when the key is set.
+- Without `TOKEN_ENCRYPTION_KEY`, saving a social token is refused with a clear message.
+- Server-wide tokens are used only for the owner account. Other users can still add their own
+  tokens per client in the client editor.
+
+### Music URL safety
+
+The music URL field accepts only public `http://` or `https://` addresses. Links to localhost,
+private networks and cloud metadata addresses are blocked, including after redirects.
 
 ### Test mode
 
-When `PAYSTACK_SECRET_KEY` is empty, billing is in **test mode**. The app says so in the pricing
-page and on the landing page. A logged-in user can click **Simulate payment** to unlock 30 days of
-Pro. No money moves. When a Paystack secret key is present, test mode is off and the simulate
-endpoint refuses to work.
+When `PAYSTACK_SECRET_KEY` is empty, billing is in labelled **test mode** and no money moves. The
+**Simulate payment** button (and `POST /api/billing/simulate`) works only when
+`POSTPILOT_DEV_MODE=1` is also set (local development). On the live server leave
+`POSTPILOT_DEV_MODE` unset or `0`. When a Paystack secret key is present, test mode is off and the
+simulate endpoint refuses to work.
+
+### Cancelled subscriptions
+
+When Paystack sends `subscription.disable` or `subscription.notcreate`, the account keeps access
+until `plan_expires_at`. After that date it is locked.
 
 ## Deploy on Render
 
@@ -65,11 +89,12 @@ Render sets `PORT`, so the app listens on the right port.
 2. Pick the GitHub repo `maxlander2004/PostPilot` and click **Apply**.
 3. Render creates the free web service `postpilot` from `render.yaml`. The first build takes a few
    minutes (Docker image + ffmpeg).
-4. Open the service URL and sign up with `akindediekola67@gmail.com`. That email is the owner.
+4. Open the service URL and sign up. Then set `MASTER_CODE` and enter it in the app under
+   **Settings → Master code** to make your account the owner.
 5. Set the secret keys in **Environment** (or let the Blueprint ask for them on Apply):
-   `POSTPILOT_PUBLIC_URL` (your service URL, `https://….onrender.com`), `PAYSTACK_SECRET_KEY`,
-   `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_PLAN_NGN`, `PAYSTACK_PLAN_USD`, and `MASTER_CODE`
-   (optional; if empty, Render generates one on first start and prints it in the **Logs**).
+   `TOKEN_ENCRYPTION_KEY`, `POSTPILOT_PUBLIC_URL` (your service URL, `https://….onrender.com`),
+   `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_PLAN_NGN`, `PAYSTACK_PLAN_USD`, and
+   `MASTER_CODE`. Keep `POSTPILOT_DEV_MODE=0`.
 6. Paystack webhook URL: `https://YOUR-SERVICE.onrender.com/api/billing/webhook`.
 
 No Blueprint? Use **New → Web Service**, pick the repo, set **Runtime** to Docker, and Render
@@ -103,8 +128,8 @@ accounts, clients, posts, payments, Settings-page keys and the master code in SQ
 4. Open the Render dashboard → your `postpilot` service → **Environment** → **Add Environment
    Variable**. Key: `DATABASE_URL`. Value: paste the Neon connection string. Click **Save**.
    Render redeploys the service automatically.
-5. On the fresh database, sign up again with `akindediekola67@gmail.com`. That email is the
-   owner, so it gets unlimited access. Old data from the SQLite database does not move over by
+5. On the fresh database, sign up again, then enter `MASTER_CODE` under **Settings → Master
+   code** to make that account the owner. Old data from the SQLite database does not move over by
    itself.
 6. Add your keys as Render env vars (preferred, see below), or again in the Settings page.
 7. Check the **Logs** for the line `Database backend: postgres` at startup.
@@ -193,12 +218,13 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
 
 | Variable | What it does |
 | --- | --- |
-| `POSTPILOT_OWNER_EMAILS` | Comma-separated emails that are always owner/unlimited. |
+| `TOKEN_ENCRYPTION_KEY` | Fernet key that encrypts stored social tokens. Generate one with the command in the section above. Never commit it. |
+| `POSTPILOT_DEV_MODE` | Set to `1` only for local testing. Allows simulated payments when Paystack keys are empty. Keep `0` on the live server. |
 | `POSTPILOT_PUBLIC_URL` | Public HTTPS URL of the app. Needed for Instagram video fetch. |
 | `POSTPILOT_SECURE_COOKIES` | Set to `1` when served over HTTPS. |
 | `DATABASE_URL` | Optional Postgres connection string (for example free Neon). Empty = SQLite in `DATA_DIR`. On Render paste the Neon URL here to keep all database tables across restarts. |
 | `DATA_DIR` | Data folder: SQLite DB (when `DATABASE_URL` is empty), media, uploads, `master_code.txt`. Default `./data`. On Render set `/var/data`. `POSTPILOT_DATA_DIR` still works as an alias. |
-| `MASTER_CODE` | Owner backup code. Generated and saved if empty. |
+| `MASTER_CODE` | Master code. Entering it makes an account the owner. Generated and saved to `data/master_code.txt` if empty (never logged). |
 | `PAYSTACK_SECRET_KEY` | Paystack secret key. Empty = test mode. |
 | `PAYSTACK_PUBLIC_KEY` | Paystack public key. |
 | `PAYSTACK_PLAN_NGN`, `PAYSTACK_PLAN_USD` | Monthly Paystack plan codes (optional). |
@@ -214,7 +240,8 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
 ## Using the app
 
 1. **Landing page** (`/`): features, pricing (NGN and USD monthly), test-mode note, sign-up link.
-2. **Sign up / log in** (`/app`). The first user is the owner.
+2. **Sign up / log in** (`/app`). New accounts start on the free preview. Enter the master code
+   in Settings to make your account the owner.
 3. **Clients**: add a client with name, description, niche, brand voice, posting times, timezone,
    country and platforms. Paid users can add, edit and delete clients.
 4. **Trends**: open a client and press **Find trends**. You get sources, why each trend is
@@ -230,14 +257,16 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
    and comments for published posts when the platform token allows it.
 9. **Settings** (owner only): server credentials, prices and the master code box. Secret values
    are masked. Enter `-` to clear a saved value.
-10. **Pricing**: shows the active plan, prices, test mode, **Simulate payment** in test mode, and
-    Paystack checkout when keys are set.
+10. **Pricing**: shows the active plan, prices, test mode, **Simulate payment** (local dev mode
+    only), and Paystack checkout when keys are set.
 
 ## Files
 
 ```
 main.py            FastAPI app: pages, all /api routes, paywall checks, scheduler
-db.py              SQLite/Postgres adapter, schema, data folders, server-side settings, master code
+db.py              SQLite/Postgres adapter, schema, data folders, server-side settings, master code, rate limits
+crypto.py          Fernet encryption for stored social tokens + one-time plaintext migration
+net.py             URL safety check that blocks internal/private addresses
 auth.py            Password hashing, sessions, plan labels
 billing.py         Paystack provider, Paddle placeholder, verify and webhook handling
 trends.py          Trends from Google/Reddit/YouTube + curated ideas + music picks
@@ -258,6 +287,7 @@ render.yaml        Render Blueprint (web service, env vars, optional disk)
 .dockerignore      Files kept out of the Docker image
 .env.example       Environment variable template
 screenshots/       Screenshots from the browser check (landing, app pages)
+tests/             pytest tests for security rules (run on SQLite and Postgres)
 ```
 
 ## What was tested
@@ -282,6 +312,13 @@ fresh database: 86 checks passed across SQLite and Postgres, 0 failed. It covere
 (users, sessions, clients, posts, payments, app_settings, trend_cache), the Settings-page keys
 and master code stored in Postgres, a restart with the same database (data survives), and env
 keys winning over Settings-page values on both a populated and a fresh database.
+
+Phase 1 security tests are in `tests/` (`pytest tests`). They cover owner rules (signup is
+never owner; master code grants owner; owner flag kept), login and master code rate limits,
+master code not logged, simulate payment only in dev mode, cancelled subscriptions keep access
+until `plan_expires_at`, owner-only server tokens, token encryption and one-time migration,
+missing-key refusal, and music URL blocking for internal addresses. They passed on SQLite and on
+a local Postgres 16 server (12 passed each).
 
 Known limits in this build:
 

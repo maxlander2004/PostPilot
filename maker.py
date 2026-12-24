@@ -217,14 +217,35 @@ def make_beat(bpm: int, seconds: float, out_path: Path) -> None:
 
 
 def download_music(url: str, out_path: Path) -> bool:
+    """Download music from a public URL. Redirects are checked one by one."""
+    import httpx
+
+    import net
+
+    max_bytes = 20 * 1024 * 1024
     try:
-        import httpx
-        r = httpx.get(url, timeout=25, follow_redirects=True, headers={"User-Agent": "PostPilot/1.0"})
-        if r.status_code == 200 and len(r.content) > 5000:
-            out_path.write_bytes(r.content)
-            return True
+        current = net.validate_public_url(url)
+    except net.UnsafeURLError:
+        return False
+    if not current:
+        return False
+    try:
+        with httpx.Client(timeout=25, follow_redirects=False,
+                          headers={"User-Agent": "PostPilot/1.0"}) as client:
+            for _ in range(5):
+                r = client.get(current)
+                if r.status_code in (301, 302, 303, 307, 308):
+                    location = r.headers.get("location")
+                    if not location:
+                        return False
+                    current = net.validate_public_url(str(r.url.join(location)))
+                    continue
+                if r.status_code == 200 and 5000 < len(r.content) <= max_bytes:
+                    out_path.write_bytes(r.content)
+                    return True
+                return False
     except Exception:
-        pass
+        return False
     return False
 
 

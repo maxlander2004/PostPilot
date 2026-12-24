@@ -1,19 +1,16 @@
 """Password hashing, sessions, owner detection and the server-side paid gate."""
 import hashlib
 import hmac
-import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
 import db
 
 SESSION_DAYS = 30
-DEFAULT_OWNER_EMAIL = "akindediekola67@gmail.com"
-
-
-def owner_emails() -> set[str]:
-    raw = os.environ.get("POSTPILOT_OWNER_EMAILS") or DEFAULT_OWNER_EMAIL
-    return {e.strip().lower() for e in raw.split(",") if e.strip()}
+LOGIN_LIMIT = 10
+LOGIN_WINDOW = 15 * 60
+MASTER_LIMIT = 5
+MASTER_WINDOW = 15 * 60
 
 
 def hash_password(password: str) -> str:

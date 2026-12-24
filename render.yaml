@@ -21,10 +21,14 @@ services:
       # Example: postgresql://user:pass@ep-xxx-pooler.region.aws.neon.tech/neondb?sslmode=require
       - key: DATABASE_URL
         sync: false
-      - key: POSTPILOT_OWNER_EMAILS
-        value: akindediekola67@gmail.com
       - key: POSTPILOT_SECURE_COOKIES
         value: "1"
+      # Keep simulated payments off on the live server.
+      - key: POSTPILOT_DEV_MODE
+        value: "0"
+      # Encrypts stored social tokens. Generate one Fernet key locally and paste it here.
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
       # Set these in the Render dashboard after the first deploy.
       # sync: false asks Render to prompt for the value.
       - key: POSTPILOT_PUBLIC_URL

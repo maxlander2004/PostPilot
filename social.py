@@ -11,15 +11,17 @@ from pathlib import Path
 
 import httpx
 
+import crypto
 import db
 
 UA = {"User-Agent": "PostPilot/1.0"}
+TOKEN_SETTING_KEYS = {"youtube_access_token", "instagram_access_token", "tiktok_access_token"}
 
 
 def _accounts(client: dict) -> dict:
     try:
         data = json.loads(client.get("accounts") or "{}")
-        return data if isinstance(data, dict) else {}
+        return crypto.decrypt_accounts(data) if isinstance(data, dict) else {}
     except ValueError:
         return {}
 
@@ -276,8 +278,20 @@ SETTING_KEYS = [
 ]
 
 
-def load_settings(conn) -> dict:
-    return {k: db.get_secret(k, conn) for k in SETTING_KEYS}
+def load_settings(conn, user: dict | None = None) -> dict:
+    """Server-wide credentials. Token settings are only loaded for the owner.
+
+    A normal user can still add tokens per client in the client editor, but
+    the owner's server-wide social tokens are never used for their accounts.
+    """
+    is_owner = bool(user and user.get("is_owner"))
+    settings = {}
+    for key in SETTING_KEYS:
+        if key in TOKEN_SETTING_KEYS and not is_owner:
+            settings[key] = ""
+        else:
+            settings[key] = db.get_secret(key, conn)
+    return settings
 
 
 def public_url() -> str:
@@ -296,7 +310,7 @@ def connection_status(client: dict, settings: dict) -> dict:
     }
 
 
-def publish(conn, post: dict, client: dict) -> dict:
+def publish(conn, post: dict, client: dict, user: dict | None = None) -> dict:
     platform = (post.get("platform") or "").lower()
     adapter = ADAPTERS.get(platform)
     if adapter is None:
@@ -306,12 +320,12 @@ def publish(conn, post: dict, client: dict) -> dict:
     media_path = db.MEDIA_DIR / post["media_file"]
     if not media_path.exists():
         return _fail("The video file is missing on the server. Make the video again.")
-    settings = load_settings(conn)
+    settings = load_settings(conn, user)
     return adapter.publish(post, client, settings, media_path, public_url())  # type: ignore[attr-defined]
 
 
-def refresh_stats(conn, posts: list[dict], client: dict) -> int:
-    settings = load_settings(conn)
+def refresh_stats(conn, posts: list[dict], client: dict, user: dict | None = None) -> int:
+    settings = load_settings(conn, user)
     updated = 0
     for post in posts:
         adapter = ADAPTERS.get((post.get("platform") or "").lower())

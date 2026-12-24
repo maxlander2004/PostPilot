@@ -69,7 +69,7 @@
           <a class="btn light" href="/app#/signup">Start free →</a>
           <a class="btn outline" href="#pricing">See pricing</a>
         </div>
-        <small>No card needed to look around. {% if test_mode %}Payments are in test mode on this server.{% endif %}</small>
+        <small>No card needed to look around. {% if test_mode %}Payments are not set up on this server yet.{% endif %}</small>
       </div>
       <div class="phone" aria-hidden="true">
         <div class="screen">
@@ -148,7 +148,7 @@
         </div>
       </div>
       {% if test_mode %}
-      <div class="banner warn" style="margin-top:16px">This server is in <b>test mode</b>: Paystack keys are not set yet. Sign up, open Pricing and use <b>Simulate payment</b> to try the paid flow. No real money moves.</div>
+      <div class="banner warn" style="margin-top:16px">Payments are not set up on this server yet: Paystack keys are missing.{% if simulate %} Local dev mode is on, so a test account can use <b>Simulate payment</b> on the Pricing page. No real money moves.{% endif %}</div>
       {% endif %}
     </div>
   </section>
@@ -164,7 +164,7 @@
   </section>
 
   <footer class="lp-foot">
-    <p><b>PostPilot</b> · Lagos, Nigeria · <a href="mailto:{{ owner_email }}">{{ owner_email }}</a></p>
+    <p><b>PostPilot</b> · Lagos, Nigeria</p>
     <p>© 2026 PostPilot. Built by Maxlander68.</p>
   </footer>
 </body>

@@ -21,8 +21,10 @@ from starlette.concurrency import run_in_threadpool
 import auth
 import billing
 import copywriter
+import crypto
 import db
 import maker
+import net
 import social
 import trends
 
@@ -33,6 +35,20 @@ BASE_DIR = Path(__file__).resolve().parent
 db.load_dotenv()
 db.init_db()
 db.ensure_dirs()
+
+
+def _migrate_tokens() -> None:
+    """Encrypt plaintext social tokens once when TOKEN_ENCRYPTION_KEY is set."""
+    try:
+        with db.dbc() as conn:
+            moved = crypto.migrate_plaintext_tokens(conn)
+        if moved:
+            print(f"[PostPilot] Encrypted {moved} stored token row(s).", flush=True)
+    except crypto.CryptoError as exc:
+        print(f"[PostPilot] Token encryption skipped: {exc}", flush=True)
+
+
+_migrate_tokens()
 
 app = FastAPI(title="PostPilot", docs_url="/api/docs", redoc_url=None)
 templates = Jinja2Templates(directory=str(BASE_DIR / "static"))
@@ -143,9 +159,9 @@ def mask_accounts(accounts: dict) -> dict:
     return out
 
 
-def serialize_client(client: dict) -> dict:
-    accounts = _loads(client.get("accounts"), {})
-    settings = social.load_settings(None)  # not used; connection check below accepts None-safe dict
+def serialize_client(client: dict, user: dict | None = None, conn=None) -> dict:
+    accounts = crypto.decrypt_accounts(_loads(client.get("accounts"), {}))
+    settings = social.load_settings(conn, user)
     return {
         "id": client["id"],
         "name": client["name"],
@@ -249,7 +265,7 @@ def landing(request: Request):
     return templates.TemplateResponse(
         name="landing.html", request=request,
         context={"pricing": billing.prices(), "test_mode": billing.test_mode(),
-                 "owner_email": auth.DEFAULT_OWNER_EMAIL},
+                 "simulate": billing.simulate_enabled()},
     )
 
 
@@ -275,6 +291,19 @@ def meta():
 
 # ------------------------------------------------------------------ auth
 
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def too_many(wait: int) -> HTTPException:
+    minutes = max(1, (wait + 59) // 60)
+    return HTTPException(
+        status_code=429,
+        detail=f"Too many attempts. Try again in {minutes} minute(s).",
+        headers={"Retry-After": str(wait)},
+    )
+
+
 @app.post("/api/auth/signup")
 def signup(body: SignupIn, response: Response):
     email = body.email.strip().lower()
@@ -285,13 +314,11 @@ def signup(body: SignupIn, response: Response):
     with db.dbc() as conn:
         if conn.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
             raise HTTPException(status_code=409, detail="That email is already registered. Log in instead.")
-        count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-        is_owner = 1 if (count == 0 or email in auth.owner_emails()) else 0
-        plan = "owner" if is_owner else "locked"
+        # No account becomes owner at signup. Only the master code grants owner.
         user = dict(conn.execute(
             "INSERT INTO users(email, password_hash, name, plan, is_owner, unlimited, created_at) "
             "VALUES(?,?,?,?,?,?,?) RETURNING *",
-            (email, auth.hash_password(body.password), body.name.strip()[:80], plan, is_owner, is_owner, db.now_iso()),
+            (email, auth.hash_password(body.password), body.name.strip()[:80], "locked", 0, 0, db.now_iso()),
         ).fetchone())
         token = auth.create_session(conn, user["id"])
     set_cookie(response, token)
@@ -299,18 +326,24 @@ def signup(body: SignupIn, response: Response):
 
 
 @app.post("/api/auth/login")
-def login(body: LoginIn, response: Response):
+def login(body: LoginIn, request: Request, response: Response):
     email = body.email.strip().lower()
+    key = f"login:{client_ip(request)}:{email}"
+    wait = 0
+    user = None
+    token = ""
     with db.dbc() as conn:
-        row = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
-        if not row or not auth.verify_password(body.password, row["password_hash"]):
-            raise HTTPException(status_code=401, detail="Wrong email or password.")
-        user = dict(row)
-        # A flagged owner email becomes owner/unlimited whenever it logs in.
-        if email in auth.owner_emails() and not user["is_owner"]:
-            conn.execute("UPDATE users SET is_owner=1, unlimited=1, plan='owner' WHERE id=?", (user["id"],))
-            user = dict(conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
-        token = auth.create_session(conn, user["id"])
+        wait = db.rate_limit(conn, key, auth.LOGIN_LIMIT, auth.LOGIN_WINDOW)
+        if not wait:
+            row = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            if row and auth.verify_password(body.password, row["password_hash"]):
+                user = dict(row)
+                db.rate_clear(conn, key)
+                token = auth.create_session(conn, user["id"])
+    if wait:
+        raise too_many(wait)
+    if not user:
+        raise HTTPException(status_code=401, detail="Wrong email or password.")
     set_cookie(response, token)
     return {"user": auth.public_user(user), "message": "Logged in."}
 
@@ -344,7 +377,7 @@ def list_clients(user: dict = Depends(require_user)):
             counts = conn.execute(
                 "SELECT COUNT(*) AS total, SUM(CASE WHEN status IN ('scheduled','due') THEN 1 ELSE 0 END) AS pending "
                 "FROM posts WHERE client_id=?", (c["id"],)).fetchone()
-            item = serialize_client(c)
+            item = serialize_client(c, user, conn)
             item["post_count"] = counts["total"] or 0
             item["pending_count"] = counts["pending"] or 0
             out.append(item)
@@ -357,6 +390,10 @@ def create_client(body: ClientIn, user: dict = Depends(require_paid)):
     if not name:
         raise HTTPException(status_code=400, detail="Business name is required.")
     accounts = {k: str(v).strip() for k, v in (body.accounts or {}).items() if k in ACCOUNT_KEYS and str(v).strip()}
+    try:
+        accounts = crypto.encrypt_accounts(accounts)
+    except crypto.CryptoError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     now = db.now_iso()
     with db.dbc() as conn:
         c = dict(conn.execute(
@@ -367,14 +404,14 @@ def create_client(body: ClientIn, user: dict = Depends(require_paid)):
              (body.country.strip().upper() or "NG")[:2], clean_times(body.posting_times),
              json.dumps(clean_platforms(body.platforms)), json.dumps(accounts), now, now),
         ).fetchone())
-    return {"client": serialize_client(c)}
+        return {"client": serialize_client(c, user, conn)}
 
 
 @app.get("/api/clients/{client_id}")
 def get_client(client_id: int, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         c = own_client(conn, user, client_id)
-    return {"client": serialize_client(c)}
+        return {"client": serialize_client(c, user, conn)}
 
 
 @app.put("/api/clients/{client_id}")
@@ -394,6 +431,11 @@ def update_client(client_id: int, body: ClientIn, user: dict = Depends(require_p
             if v == "-":
                 accounts.pop(k, None)
             else:
+                if k in crypto.TOKEN_ACCOUNT_KEYS:
+                    try:
+                        v = crypto.encrypt(v)
+                    except crypto.CryptoError as exc:
+                        raise HTTPException(status_code=503, detail=str(exc))
                 accounts[k] = v
         conn.execute(
             "UPDATE clients SET name=?, business_desc=?, niche=?, style=?, timezone=?, country=?, posting_times=?, "
@@ -404,7 +446,7 @@ def update_client(client_id: int, body: ClientIn, user: dict = Depends(require_p
              json.dumps(accounts), db.now_iso(), client_id, user["id"]),
         )
         c = dict(conn.execute("SELECT * FROM clients WHERE id=?", (client_id,)).fetchone())
-    return {"client": serialize_client(c)}
+        return {"client": serialize_client(c, user, conn)}
 
 
 @app.delete("/api/clients/{client_id}")
@@ -468,6 +510,11 @@ async def make_video(
         raise HTTPException(status_code=400, detail="Add a video title first.")
     if not caption.strip():
         caption = title
+    if music_url.strip():
+        try:
+            net.validate_public_url(music_url.strip())
+        except net.UnsafeURLError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     with db.dbc() as conn:
         c = own_client(conn, user, client_id)
 
@@ -630,7 +677,7 @@ async def publish_post(post_id: int, body: PublishIn | None = None, user: dict =
             conn.execute("UPDATE posts SET platform=? WHERE id=?", (platform, post_id))
             p["platform"] = platform
         c = dict(conn.execute("SELECT * FROM clients WHERE id=?", (p["client_id"],)).fetchone())
-        res = await run_in_threadpool(social.publish, conn, p, c)
+        res = await run_in_threadpool(social.publish, conn, p, c, user)
         now = db.now_iso()
         if res["ok"]:
             conn.execute(
@@ -693,8 +740,9 @@ def client_results(client_id: int, user: dict = Depends(require_user)):
             summary["views"] += int(p["stats"].get("views") or 0)
             summary["likes"] += int(p["stats"].get("likes") or 0)
             summary["comments"] += int(p["stats"].get("comments") or 0)
-    return {"client": serialize_client(c), "summary": summary, "posts": posts,
-            "connections": social.connection_status(c, social.load_settings(None))}
+    with db.dbc() as conn:
+        return {"client": serialize_client(c, user, conn), "summary": summary, "posts": posts,
+                "connections": social.connection_status(c, social.load_settings(conn, user))}
 
 
 @app.post("/api/clients/{client_id}/results/refresh")
@@ -706,7 +754,7 @@ async def refresh_results(client_id: int, user: dict = Depends(require_paid)):
 
         def _refresh():
             with db.dbc() as inner:
-                return social.refresh_stats(inner, rows, c)
+                return social.refresh_stats(inner, rows, c, user)
         updated = await run_in_threadpool(_refresh)
     return {"updated": updated, "message": f"Stats refreshed for {updated} post(s)." if updated else "No new stats from the platforms. Connect an account with stats access first."}
 
@@ -740,9 +788,10 @@ async def scheduler_loop() -> None:
 @app.on_event("startup")
 async def on_startup() -> None:
     with db.dbc() as conn:
-        code = db.get_master_code(conn)
+        db.get_master_code(conn)  # make sure a code exists; never print the value
+    _migrate_tokens()
     print(f"[PostPilot] Billing test mode: {billing.test_mode()}", flush=True)
-    print(f"[PostPilot] Master backup code: {code} (also in data/master_code.txt if not from env)", flush=True)
+    print("[PostPilot] Master backup code is set. Enter it in the app (Settings) to unlock owner access.", flush=True)
     asyncio.create_task(scheduler_loop())
 
 
@@ -786,24 +835,38 @@ def put_settings(body: dict, user: dict = Depends(require_owner)):
                 continue  # empty or masked value was not edited
             if val == "-":
                 val = ""  # a single dash clears the stored value
-            db.set_setting(conn, key, val)
+            try:
+                db.set_setting(conn, key, val)
+            except crypto.CryptoError as exc:
+                raise HTTPException(status_code=503, detail=str(exc))
             saved.append(key)
     return {"ok": True, "saved": saved, "test_mode": billing.test_mode()}
 
 
 @app.post("/api/settings/master-code")
-def apply_master_code(body: MasterCodeIn, user: dict = Depends(require_user)):
+def apply_master_code(body: MasterCodeIn, request: Request, user: dict = Depends(require_user)):
     code = body.code.strip()
     if not code:
         raise HTTPException(status_code=400, detail="Enter the master code.")
+    key = f"master:{user['id']}:{client_ip(request)}"
+    wait = 0
+    ok = False
+    updated = None
     with db.dbc() as conn:
-        real = db.get_master_code(conn)
-        import hmac as _hmac
-        if not _hmac.compare_digest(code, real):
-            raise HTTPException(status_code=403, detail="That master code is not correct.")
-        conn.execute("UPDATE users SET unlimited=1, plan='owner' WHERE id=?", (user["id"],))
-        updated = dict(conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
-    return {"user": auth.public_user(updated), "message": "Master code accepted. Unlimited access unlocked on this account."}
+        wait = db.rate_limit(conn, key, auth.MASTER_LIMIT, auth.MASTER_WINDOW)
+        if not wait:
+            real = db.get_master_code(conn)
+            import hmac as _hmac
+            if real and _hmac.compare_digest(code, real):
+                ok = True
+                db.rate_clear(conn, key)
+                conn.execute("UPDATE users SET is_owner=1, unlimited=1, plan='owner' WHERE id=?", (user["id"],))
+                updated = dict(conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
+    if wait:
+        raise too_many(wait)
+    if not ok:
+        raise HTTPException(status_code=403, detail="That master code is not correct.")
+    return {"user": auth.public_user(updated), "message": "Master code accepted. This account is now the owner with unlimited access."}
 
 
 # ------------------------------------------------------------------ billing
@@ -823,10 +886,10 @@ async def billing_checkout(body: CheckoutIn, request: Request, user: dict = Depe
     if auth.is_unlimited(user):
         return {"already_unlimited": True, "message": "This account already has unlimited access."}
     if billing.test_mode():
-        return {
-            "test_mode": True, "currency": currency, "amount": billing.price(currency),
-            "message": "Test mode: Paystack keys are not set. Use 'Simulate payment' to test the paid flow.",
-        }
+        msg = ("Test mode: Paystack keys are not set. Use 'Simulate payment' to test the paid flow."
+               if billing.simulate_enabled() else
+               "Paystack keys are not set on this server yet. Payments are not available right now.")
+        return {"test_mode": True, "currency": currency, "amount": billing.price(currency), "message": msg}
     provider: billing.PaystackProvider = billing.PROVIDERS["paystack"]  # type: ignore[assignment]
     base_url = str(request.base_url).rstrip("/")
     try:

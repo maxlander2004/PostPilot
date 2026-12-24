@@ -8,6 +8,7 @@ a real checkout.
 import hashlib
 import hmac
 import json
+import os
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -44,6 +45,15 @@ def paystack_secret() -> str:
 
 def test_mode() -> bool:
     return not paystack_secret()
+
+
+def dev_mode() -> bool:
+    """Local development switch. POSTPILOT_DEV_MODE=1 allows simulated payments."""
+    return (os.environ.get("POSTPILOT_DEV_MODE") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def simulate_enabled() -> bool:
+    return test_mode() and dev_mode()
 
 
 # ------------------------------------------------------------ provider seam
@@ -162,6 +172,7 @@ def public_config() -> dict:
     return {
         "provider": "paystack",
         "test_mode": test_mode(),
+        "simulate": simulate_enabled(),
         "prices": prices(),
         "providers": subs,
     }
@@ -226,9 +237,12 @@ def find_user_for_payment(conn, metadata: dict, email: str | None):
 
 
 def simulate_payment(conn, user: dict, currency: str = "NGN") -> dict:
-    """Test-mode only. Refuses to run when a real Paystack key is configured."""
-    if not test_mode():
-        raise RuntimeError("Simulated payments are disabled because live Paystack keys are set.")
+    """Local dev only. Needs POSTPILOT_DEV_MODE=1 and no Paystack key."""
+    if not simulate_enabled():
+        raise RuntimeError(
+            "Simulated payments are disabled. Set POSTPILOT_DEV_MODE=1 for local testing "
+            "and keep Paystack keys empty."
+        )
     cur = currency.upper() if currency.upper() in ("NGN", "USD") else "NGN"
     ref = f"TEST-{user['id']}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
     updated = activate(conn, user["id"], "test-mode", ref, cur, price(cur), PLAN_DAYS, raw='{"test_mode": true}')
@@ -294,7 +308,11 @@ def handle_webhook(conn, body: bytes, signature: str | None) -> tuple[int, str]:
         row = conn.execute(
             "SELECT * FROM users WHERE lower(email)=lower(?)", (email or "",)
         ).fetchone()
-        if row and not (row["is_owner"] or row["unlimited"]) and (not sub_code or True):
-            conn.execute("UPDATE users SET plan='locked', plan_expires_at=? WHERE id=?", (db.now_iso(), row["id"]))
+        if row and not (row["is_owner"] or row["unlimited"]):
+            # Cancelled subscriptions keep access until the paid period ends.
+            exp = row["plan_expires_at"]
+            if exp and exp > db.now_iso():
+                return 200, "subscription cancelled, access kept until period end"
+            conn.execute("UPDATE users SET plan='locked' WHERE id=?", (row["id"],))
         return 200, "subscription closed"
     return 200, "ignored"

@@ -9,9 +9,12 @@ is created with Postgres types.
 import os
 import secrets
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+import crypto
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -148,6 +151,11 @@ CREATE TABLE IF NOT EXISTS trend_cache (
     data TEXT NOT NULL,
     fetched_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rate_limits (
+    key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL,
+    reset_at REAL NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
 CREATE INDEX IF NOT EXISTS idx_posts_client ON posts(client_id);
 CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id);
@@ -266,10 +274,13 @@ def get_secret(key: str, conn=None) -> str:
         conn = connect()
     try:
         row = conn.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
-        return (row["value"] or "").strip() if row else ""
+        value = (row["value"] or "").strip() if row else ""
     finally:
         if own:
             conn.close()
+    if key in crypto.TOKEN_SETTING_KEYS and value:
+        value = crypto.decrypt(value)
+    return value
 
 
 def setting_source(key: str, conn) -> str:
@@ -281,6 +292,8 @@ def setting_source(key: str, conn) -> str:
 
 
 def set_setting(conn, key: str, value: str) -> None:
+    if value and key in crypto.TOKEN_SETTING_KEYS:
+        value = crypto.encrypt(value)  # raises CryptoError when no key is set
     if value:
         conn.execute(
             "INSERT INTO app_settings(key, value) VALUES(?, ?) "
@@ -289,6 +302,27 @@ def set_setting(conn, key: str, value: str) -> None:
         )
     else:
         conn.execute("DELETE FROM app_settings WHERE key=?", (key,))
+
+
+def rate_limit(conn, key: str, limit: int, window_seconds: int) -> int:
+    """Count one attempt for key. Return 0 when allowed, else seconds to wait."""
+    now = time.time()
+    row = conn.execute("SELECT count, reset_at FROM rate_limits WHERE key=?", (key,)).fetchone()
+    if not row or float(row["reset_at"] or 0) <= now:
+        conn.execute(
+            "INSERT INTO rate_limits(key, count, reset_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET count=excluded.count, reset_at=excluded.reset_at",
+            (key, 1, now + window_seconds),
+        )
+        return 0
+    if int(row["count"] or 0) >= limit:
+        return max(1, int(float(row["reset_at"]) - now) + 1)
+    conn.execute("UPDATE rate_limits SET count=count+1 WHERE key=?", (key,))
+    return 0
+
+
+def rate_clear(conn, key: str) -> None:
+    conn.execute("DELETE FROM rate_limits WHERE key=?", (key,))
 
 
 def get_master_code(conn) -> str:
