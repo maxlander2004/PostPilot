@@ -55,7 +55,8 @@ ENV_MAP = {
     "ai_api_key": "AI_API_KEY",
     "ai_base_url": "AI_BASE_URL",
     "ai_model": "AI_MODEL",
-    "jamendo_client_id": "JAMENDO_CLIENT_ID",
+    "groq_api_key": "GROQ_API_KEY",
+    "pexels_api_key": "PEXELS_API_KEY",
     "youtube_api_key": "YOUTUBE_API_KEY",
     "youtube_client_id": "YOUTUBE_CLIENT_ID",
     "youtube_client_secret": "YOUTUBE_CLIENT_SECRET",
@@ -155,6 +156,12 @@ CREATE TABLE IF NOT EXISTS rate_limits (
     key TEXT PRIMARY KEY,
     count INTEGER NOT NULL,
     reset_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_usage (
+    user_id INTEGER NOT NULL,
+    month TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, month)
 );
 CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
 CREATE INDEX IF NOT EXISTS idx_posts_client ON posts(client_id);

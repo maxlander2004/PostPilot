@@ -389,6 +389,15 @@
         <h3>1 · Idea &amp; captions</h3>
         <div class="field"><label for="m_title">Video title *</label><input id="m_title" type="text" maxlength="140" value="${esc(initTitle)}" placeholder="e.g. 3 mistakes people make when buying ${esc(c.niche || 'this')}"></div>
         <div class="field"><label for="m_caption">On-screen caption (text over the video)</label><textarea id="m_caption" maxlength="240" placeholder="Short line shown at the bottom of the video">${esc(initCaption)}</textarea></div>
+        <div class="field"><label for="m_template">Template</label>
+          <select id="m_template">
+            <option value="">Auto (by niche)</option>
+            <option value="repair">Phone / computer repair</option>
+            <option value="salon">Salon / beauty</option>
+            <option value="food">Food / restaurant</option>
+            <option value="faceless">Faceless explainer</option>
+          </select></div>
+        <div class="field"><label><input type="checkbox" id="m_voiceover" style="width:auto;accent-color:var(--brand)"> Add AI voiceover (Kokoro) + word-timed captions</label></div>
         <div class="row"><button class="btn soft" id="autoCopy" type="button">✨ Auto-write captions &amp; hashtags</button><span class="small muted" id="copySrc">${copy ? `Copy by: ${esc(copy.source)}` : 'Plain template works without any key.'}</span></div>
         <div id="copyFields" class="${copy ? '' : 'hidden'}" style="margin-top:12px">
           ${plats.map(p => `<div class="field"><label for="cp_${p}">${pName(p)} caption + hashtags</label><textarea id="cp_${p}" data-copyplat="${p}"></textarea></div>`).join('')}
@@ -455,7 +464,7 @@
       btn.disabled = true; btn.innerHTML = '<span class="spinner" style="border-color:#ccc;border-top-color:#4f46e5"></span> Writing…';
       try {
         const title = $('#m_title').value.trim() || (picked && picked.title) || '';
-        const r = await api('/api/copy', { method: 'POST', body: { client_id: c.id, trend: (picked && picked.title) || '', title, video_idea: (picked && picked.video_idea) || '' } });
+        const r = await api('/api/copy', { method: 'POST', body: { client_id: c.id, trend: (picked && picked.title) || '', title, video_idea: (picked && picked.video_idea) || '', template: $('#m_template').value } });
         if (seq !== renderSeq) return;
         state.makerCopy = r;
         if (!$('#m_title').value.trim()) $('#m_title').value = r.title || title;
@@ -495,6 +504,9 @@
       fd.append('trend', (picked && picked.title) || '');
       fd.append('copy_json', JSON.stringify(copyData || {}));
       fd.append('source', srcMode);
+      fd.append('template', $('#m_template').value);
+      fd.append('voiceover', $('#m_voiceover').checked ? 'true' : 'false');
+      fd.append('voiceover_text', $('#m_caption').value.trim() || title);
       if (srcMode === 'upload') fd.append('file', fi.files[0]);
       const btn = $('#makeBtn');
       btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Making video… about 25 seconds';
@@ -781,11 +793,14 @@
       ['price_ngn', 'Price per month (NGN)', ''],
       ['price_usd', 'Price per month (USD)', ''],
     ] },
-    { title: 'AI copywriter (optional, OpenAI-compatible)', note: 'Any OpenAI-compatible endpoint works (OpenAI, OpenRouter, Groq…). Templates work without it.', fields: [
-      ['ai_api_key', 'API key', 'sk-…'], ['ai_base_url', 'Base URL', 'https://api.openai.com/v1'], ['ai_model', 'Model', 'gpt-4o-mini'],
+    { title: 'AI script writer — Gemini (primary)', note: 'Uses the existing AI_* settings as Gemini. Groq fallback is in its own group below.', fields: [
+      ['ai_api_key', 'API key', 'AIza… or sk-…'], ['ai_base_url', 'Base URL', 'https://generativelanguage.googleapis.com/v1beta/openai'], ['ai_model', 'Model', 'gemini-2.0-flash'],
     ] },
-    { title: 'Free music — Jamendo (optional)', note: 'Free music search with direct audio. Without a key, PostPilot uses a built-in generated beat and free-library search picks.', fields: [
-      ['jamendo_client_id', 'Jamendo client ID', 'e.g. 1234abcd'],
+    { title: 'AI script writer — Groq fallback (optional)', note: 'Used only when Gemini is unavailable. Free tier: 10 req/min, 100 req/day per model.', fields: [
+      ['groq_api_key', 'Groq API key', 'gsk_…'],
+    ] },
+    { title: 'Pexels stock footage (optional)', note: 'Stays off without a key. New Pexels keys paused as of 19 Dec 2026.', fields: [
+      ['pexels_api_key', 'Pexels API key', ''],
     ] },
     { title: 'YouTube Data API (trends, upload, stats)', note: 'Upload uses an OAuth access token (from your Google OAuth client) pasted here or per client. The API key is for trending and stats.', fields: [
       ['youtube_api_key', 'API key', 'AIza…'], ['youtube_client_id', 'OAuth client ID', '…apps.googleusercontent.com'], ['youtube_client_secret', 'OAuth client secret', 'GOCSPX-…'], ['youtube_access_token', 'Default upload access token', 'ya29…'],

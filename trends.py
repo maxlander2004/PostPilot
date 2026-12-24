@@ -5,8 +5,8 @@ Sources:
   * Reddit public JSON search (no key; may be rate-limited/blocked)
   * YouTube most-popular (optional YOUTUBE_API_KEY)
   * Curated evergreen video ideas (always works, any niche)
-Free music: Jamendo API when JAMENDO_CLIENT_ID is set, otherwise a clearly
-labelled built-in beat plus open search picks from free music libraries.
+Free music: a built-in generated beat plus open search picks from free music
+libraries. Pexels stock footage is available when PEXELS_API_KEY is set.
 """
 import hashlib
 import json
@@ -114,7 +114,7 @@ def _builtin_beat(mood: str) -> dict:
 
 
 def _music_pool(mood: str) -> list[dict]:
-    """Return music candidates for a mood. Jamendo first, then safe local fallbacks."""
+    """Return music candidates for a mood: built-in beat plus free-library search picks."""
     cache_key = f"music:{mood}"
     conn = db.connect()
     try:
@@ -127,36 +127,8 @@ def _music_pool(mood: str) -> list[dict]:
         conn.close()
 
     pool: list[dict] = []
-    client_id = db.get_secret("jamendo_client_id")
-    if client_id:
-        try:
-            r = httpx.get(
-                "https://api.jamendo.com/v3.0/tracks/",
-                params={
-                    "client_id": client_id, "format": "json", "limit": 6, "tags": mood,
-                    "audioformat": "mp32", "include": "musicinfo", "order": "popularity_total",
-                },
-                headers={"User-Agent": USER_AGENT},
-                timeout=10,
-            )
-            data = r.json()
-            for i, t in enumerate((data.get("results") or [])[:6]):
-                if not t.get("audio"):
-                    continue
-                pool.append({
-                    "title": t.get("name") or "Untitled",
-                    "artist": t.get("artist_name") or "Unknown",
-                    "bpm": BEAT_BPM.get(mood, 120) + ((_hash(t.get("name") or str(i)) % 5) - 2) * 3,
-                    "mood": mood,
-                    "url": t["audio"],
-                    "source": "jamendo",
-                    "license": t.get("license_ccurl") or "Jamendo free license",
-                    "search_url": "https://www.jamendo.com/",
-                })
-        except Exception:
-            pool = []
 
-    # Safe fallback: built-in beat first, then open searches the owner can use manually.
+    # Built-in beat first, then open searches the owner can use manually.
     pool.append(_builtin_beat(mood))
     label, url = FALLBACK_STOCK_SEARCHES.get(mood, FALLBACK_STOCK_SEARCHES["upbeat"])
     pool.append({

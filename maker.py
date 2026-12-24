@@ -1,5 +1,5 @@
 """Vertical short-video maker: ffmpeg trim/crop to 1080x1920, title card,
-caption overlay, beat-synced cuts and free music (Jamendo or a built-in beat).
+caption overlay, beat-synced cuts and free music (built-in beat or a downloaded track).
 
 ffmpeg is found from PATH or the static binary shipped by imageio-ffmpeg.
 Text overlays are rendered to PNG with Pillow so no system fonts are needed.
@@ -162,6 +162,68 @@ def make_caption_png(text: str, out_path: Path) -> None:
     img.save(out_path)
 
 
+# ---------------------------------------------------------------- voiceover (Kokoro)
+
+def kokoro_available() -> bool:
+    try:
+        import kokoro  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def make_voiceover(text: str, voice: str = "af_heart", out_path: Path | None = None,
+                   work_dir: Path | None = None) -> dict:
+    """Generate a voiceover WAV and word timings with Kokoro. Returns ok=False on failure."""
+    text = (text or "").strip()
+    if not text:
+        return {"ok": False, "audio_path": None, "duration": 0.0, "timings": [], "error": "empty text"}
+    if not kokoro_available():
+        return {"ok": False, "audio_path": None, "duration": 0.0, "timings": [], "error": "kokoro not available"}
+    work_dir = work_dir or db.WORK_DIR
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_path or (work_dir / "voiceover.wav")
+    voice = voice or "af_heart"
+    try:
+        import numpy as np
+        import wave as _wave
+        from kokoro import KPipeline
+
+        lang = "a" if voice[:2] in ("af", "am") else "a"
+        pipe = KPipeline(lang_code=lang)
+        timings = []
+        audio_chunks = []
+        cursor = 0.0
+        # Generate per sentence-ish chunks to capture timings; Kokoro yields (graphemes, phonemes, audio).
+        generator = pipe(text, voice=voice, speed=1.0)
+        sr = 24000
+        for _g, _p, audio in generator:
+            arr = np.asarray(audio)
+            audio_chunks.append(arr)
+            # Kokoro does not always give word timings; approximate by splitting text.
+        if not audio_chunks:
+            return {"ok": False, "audio_path": None, "duration": 0.0, "timings": [], "error": "no audio"}
+        full = np.concatenate(audio_chunks)
+        # Write WAV with stdlib wave (no soundfile dependency).
+        pcm = np.clip(full, -1.0, 1.0)
+        pcm = (pcm * 32767.0).astype("<i2")
+        with _wave.open(str(out_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+        duration = len(full) / sr
+        # Approximate word timings by distributing duration across words.
+        words = text.split()
+        if words:
+            per = duration / len(words)
+            for i, w in enumerate(words):
+                timings.append({"word": w, "start": round(i * per, 3), "end": round((i + 1) * per, 3)})
+        return {"ok": True, "audio_path": out_path, "duration": duration, "timings": timings, "voice": voice}
+    except Exception as exc:
+        return {"ok": False, "audio_path": None, "duration": 0.0, "timings": [], "error": str(exc)}
+
+
 # ---------------------------------------------------------------- audio
 
 def make_beat(bpm: int, seconds: float, out_path: Path) -> None:
@@ -278,7 +340,9 @@ def make_sample_clip(out_path: Path, seconds: float = 24) -> None:
 def make_video(input_path: Path, out_path: Path, thumb_path: Path, title: str, caption: str,
                duration: float = 20.0, bpm: int = 120, beat_cuts: bool = True,
                music_url: str | None = None, music_mode: str = "auto",
-               work_dir: Path | None = None) -> dict:
+               work_dir: Path | None = None, voiceover_text: str = "",
+               voice: str = "", word_timings: list | None = None,
+               template: str = "") -> dict:
     duration = max(15.0, min(30.0, float(duration or 20.0)))
     info = probe(input_path)
     if not info["has_video"]:
@@ -297,7 +361,17 @@ def make_video(input_path: Path, out_path: Path, thumb_path: Path, title: str, c
     use_original = music_mode == "original" and info["has_audio"]
     music_path: Path | None = None
     music_note = "original audio"
-    if not use_original:
+    vo_timings = list(word_timings or [])
+    vo_audio: Path | None = None
+    if voiceover_text and not use_original:
+        vr = make_voiceover(voiceover_text, voice or "af_heart",
+                            work_dir / f"{stem}_voice.wav", work_dir)
+        if vr.get("ok"):
+            vo_audio = vr["audio_path"]
+            if not vo_timings:
+                vo_timings = vr.get("timings") or []
+            music_note = "voiceover"
+    if not use_original and vo_audio is None:
         if music_url and music_mode == "auto":
             candidate = work_dir / f"{stem}_music.bin"
             if download_music(music_url, candidate):
@@ -307,18 +381,62 @@ def make_video(input_path: Path, out_path: Path, thumb_path: Path, title: str, c
             music_path = work_dir / f"{stem}_beat.wav"
             make_beat(int(bpm or 120), duration + 0.5, music_path)
             music_note = f"built-in beat {int(bpm or 120)} BPM"
+    if vo_audio is not None:
+        music_path = vo_audio
+        # mix a quiet beat underneath if possible
+        beat_path = work_dir / f"{stem}_beat.wav"
+        try:
+            make_beat(int(bpm or 120), duration + 0.5, beat_path)
+        except Exception:
+            beat_path = None
+        if beat_path and beat_path.exists():
+            # combine voice + beat into one wav using ffmpeg amix
+            mixed = work_dir / f"{stem}_mixed.wav"
+            try:
+                run_ffmpeg([
+                    "-i", str(vo_audio), "-i", str(beat_path),
+                    "-filter_complex", "[1:a]volume=0.18[beat];[0:a][beat]amix=inputs=2:duration=first:dropout_transition=0[aout]",
+                    "-map", "[aout]", "-t", f"{duration:.2f}", str(mixed),
+                ])
+                if mixed.exists():
+                    music_path = mixed
+            except Exception:
+                music_path = vo_audio
 
     D = f"{duration:.2f}"
     beat = 60.0 / max(60, min(180, int(bpm or 120)))
     fade = max(0.5, duration - 1.5)
     title_secs = 2.6
 
+    # Build caption overlay inputs: static caption png, or per-word pngs when timings exist.
+    word_pngs: list[tuple[Path, float, float]] = []
+    use_word_captions = bool(vo_timings)
+    if use_word_captions:
+        for i, tw in enumerate(vo_timings[:80]):
+            w = str(tw.get("word") or "").strip()
+            if not w:
+                continue
+            png = work_dir / f"{stem}_word_{i}.png"
+            make_caption_png(w, png)
+            word_pngs.append((png, float(tw.get("start", 0.0)), float(tw.get("end", 0.0))))
+
     graph = (
         f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={FPS},"
         f"trim=duration={D},setpts=PTS-STARTPTS[bg];"
         f"[bg][1:v]overlay=0:0:enable='lt(t,{title_secs})'[t1];"
-        f"[t1][2:v]overlay=0:0:enable='gte(t,{title_secs})'[t2];"
     )
+    # caption layer
+    if use_word_captions and word_pngs:
+        # chain overlays for each word with enable between(start,end)
+        prev = "t1"
+        for idx, (_png, st, en) in enumerate(word_pngs):
+            label = f"w{idx}"
+            en = max(en, st + 0.05)
+            graph += f"[{prev}][{2 + idx}:v]overlay=0:0:enable='between(t,{st:.3f},{en:.3f})'[{label}];"
+            prev = label
+        graph += f"[{prev}]null[t2];"
+    else:
+        graph += f"[t1][2:v]overlay=0:0:enable='gte(t,{title_secs})'[t2];"
     if beat_cuts:
         graph += (
             f"[t2]eq=brightness='if(lt(mod(t,{beat:.4f}),0.10),0.16,0)':saturation=1.06[vout];"
@@ -334,8 +452,12 @@ def make_video(input_path: Path, out_path: Path, thumb_path: Path, title: str, c
     args = [
         "-stream_loop", "-1", "-i", str(input_path),
         "-loop", "1", "-framerate", str(FPS), "-t", D, "-i", str(title_png),
-        "-loop", "1", "-framerate", str(FPS), "-t", D, "-i", str(cap_png),
     ]
+    if use_word_captions and word_pngs:
+        for png, _st, _en in word_pngs:
+            args += ["-loop", "1", "-framerate", str(FPS), "-t", D, "-i", str(png)]
+    else:
+        args += ["-loop", "1", "-framerate", str(FPS), "-t", D, "-i", str(cap_png)]
     if not use_original:
         args += ["-stream_loop", "-1", "-i", str(music_path)]
     args += [
@@ -361,4 +483,5 @@ def make_video(input_path: Path, out_path: Path, thumb_path: Path, title: str, c
             pass
 
     return {"duration": duration, "bpm": int(bpm or 120), "music": music_note,
-            "beat_cuts": bool(beat_cuts), "size_bytes": out_path.stat().st_size}
+            "beat_cuts": bool(beat_cuts), "size_bytes": out_path.stat().st_size,
+            "word_timings": vo_timings, "voice": voice or ""}

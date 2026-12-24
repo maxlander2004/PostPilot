@@ -20,8 +20,11 @@ from starlette.concurrency import run_in_threadpool
 
 import auth
 import billing
+import ai
 import copywriter
 import crypto
+import pexels
+import templates
 import db
 import maker
 import net
@@ -239,6 +242,7 @@ class CopyIn(BaseModel):
     trend: str = ""
     title: str = ""
     video_idea: str = ""
+    template: str = ""
 
 
 class ScheduleIn(BaseModel):
@@ -483,8 +487,27 @@ async def client_trends(client_id: int, refresh: int = 0, user: dict = Depends(r
 async def write_copy(body: CopyIn, user: dict = Depends(require_paid)):
     with db.dbc() as conn:
         c = own_client(conn, user, body.client_id)
-    result = await run_in_threadpool(copywriter.write_copy, c, body.trend, body.title, body.video_idea)
+    result = await run_in_threadpool(copywriter.write_copy, c, body.trend, body.title, body.video_idea,
+                                    body.template, user)
     return result
+
+
+# ------------------------------------------------------------------ templates & stock footage
+
+@app.get("/api/templates")
+def list_templates(user: dict = Depends(require_user)):
+    return {"templates": templates.list_templates()}
+
+
+@app.get("/api/pexels/search")
+def pexels_search(q: str = "", template: str = "", user: dict = Depends(require_user)):
+    if not pexels.available():
+        return {"available": False, "videos": [], "credit": "Footage from Pexels"}
+    if template:
+        vids = pexels.search_for_template(template, q)
+    else:
+        vids = pexels.search_videos(q or "background")
+    return {"available": True, "videos": vids, "credit": "Footage from Pexels"}
 
 
 # ------------------------------------------------------------------ maker
@@ -502,6 +525,10 @@ async def make_video(
     trend: str = Form(""),
     copy_json: str = Form(""),
     source: str = Form("upload"),
+    template: str = Form(""),
+    voiceover: str = Form("false"),
+    voiceover_text: str = Form(""),
+    voice: str = Form(""),
     file: UploadFile | None = File(None),
     user: dict = Depends(require_paid),
 ):
@@ -551,10 +578,14 @@ async def make_video(
     out_path = db.MEDIA_DIR / out_name
     thumb_path = db.THUMB_DIR / thumb_name
     try:
+        vo_text = voiceover_text.strip()
+        if voiceover.lower() in ("1", "true", "on", "yes") and not vo_text:
+            vo_text = caption.strip() or title
         render = await run_in_threadpool(
             maker.make_video, upload_path, out_path, thumb_path, title, caption.strip(),
             duration, int(bpm or 120), beat_cuts.lower() in ("1", "true", "on", "yes"),
             music_url.strip() or None, (music_mode or "auto").strip(), db.WORK_DIR,
+            vo_text, voice.strip(), None, (template or "").strip(),
         )
     except maker.MakerError as exc:
         raise HTTPException(status_code=500, detail=str(exc))

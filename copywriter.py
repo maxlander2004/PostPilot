@@ -11,6 +11,8 @@ import re
 import httpx
 
 import db
+import ai
+import templates
 from trends import _tokens
 
 SYSTEM_PROMPT = (
@@ -96,7 +98,7 @@ def template_copy(client: dict, trend_title: str, title: str, video_idea: str = 
     }
 
 
-def _ai_copy(client: dict, trend_title: str, title: str, video_idea: str) -> dict | None:
+def _ai_copy_disabled(client: dict, trend_title: str, title: str, video_idea: str) -> dict | None:
     key = db.get_secret("ai_api_key")
     if not key:
         return None
@@ -139,8 +141,14 @@ def _ai_copy(client: dict, trend_title: str, title: str, video_idea: str) -> dic
         return None
 
 
-def write_copy(client: dict, trend_title: str = "", title: str = "", video_idea: str = "") -> dict:
-    result = _ai_copy(client, trend_title, title, video_idea)
-    if result:
-        return result
+def write_copy(client: dict, trend_title: str = "", title: str = "", video_idea: str = "",
+               template_name: str | None = None, user=None) -> dict:
+    try:
+        result = ai.generate_script(client, trend_title, title, video_idea,
+                                    template_name=template_name, user=user)
+        if result:
+            return result
+    except Exception:
+        pass
+    tmpl = templates.pick_template(client, template_name)
     return template_copy(client, trend_title, title, video_idea)

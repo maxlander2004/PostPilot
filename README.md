@@ -205,8 +205,8 @@ webhook (`x-paystack-signature`, HMAC-SHA512) activates the plan. Activation is 
 
 - `AI_API_KEY` (+ `AI_BASE_URL`, `AI_MODEL`): use an OpenAI-compatible model for the copywriter.
   Without it, a plain template copywriter writes the captions.
-- `JAMENDO_CLIENT_ID`: free music from Jamendo. Without it, PostPilot uses a generated beat and
-  free-library search links.
+- `GROQ_API_KEY`: optional Groq fallback for the AI script writer (free tier).
+- `PEXELS_API_KEY`: optional Pexels stock footage (feature stays off without a key).
 
 ### Paddle (GBP / EUR, later)
 
@@ -279,7 +279,7 @@ static/app.js        App logic (hash router, no build step)
 static/styles.css    Mobile-first styles
 static/img/          Logo and icons (logo.jpg, logo.png, icon-192.png, icon-512.png,
                      favicon.png, favicon-32.png)
-static/samples/      Free sample clip
+  static/samples/      (no bundled clip; sample is generated locally)
 static/manifest.webmanifest  Web app manifest (add to home screen)
 requirements.txt   Python packages
 Dockerfile         Container image for Render (Python, requirements, ffmpeg, $PORT)
@@ -330,7 +330,7 @@ Known limits in this build:
 - Reddit returned HTTP 403 from this test machine. The app shows that source as unavailable and
   still returns curated ideas.
 - Without `YOUTUBE_API_KEY`, the YouTube trending source is skipped.
-- The sample clip is "Big Buck Bunny" (Blender Foundation, CC-BY 3.0), 10 seconds, bundled only
-  as a free test source. Upload your own clip or connect an account for real content.
+- The free sample clip is generated locally (gradient + sine tone). Upload your own clip or connect an account for real content.
+- Pexels stock footage is used only when PEXELS_API_KEY is set, with a visible "Footage from Pexels" credit.
 - The scheduler marks due posts every 20 seconds but does not publish by itself. Press
   **Publish now** on a due post.
