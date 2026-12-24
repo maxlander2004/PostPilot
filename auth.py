@@ -5,6 +5,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 import db
+import plans
 
 SESSION_DAYS = 30
 LOGIN_LIMIT = 10
@@ -50,39 +51,31 @@ def user_from_token(conn, token: str | None) -> dict | None:
 
 
 def is_unlimited(user: dict) -> bool:
-    return bool(user.get("is_owner") or user.get("unlimited") or user.get("plan") in ("owner", "unlimited"))
+    return plans.is_owner_like(user)
 
 
 def subscription_active(user: dict) -> bool:
-    if user.get("plan") != "active":
-        return False
-    exp = user.get("plan_expires_at")
-    if not exp:
-        return True
-    return exp > db.now_iso()
+    return plans.subscription_active(user)
 
 
 def has_access(user: dict) -> bool:
-    """The single source of truth for paid access. Used only on the server."""
+    """Owner or an active paid subscription. Used only on the server."""
     return is_unlimited(user) or subscription_active(user)
 
 
 def plan_label(user: dict) -> str:
-    if is_unlimited(user):
-        return "Owner - Unlimited"
-    if subscription_active(user):
-        return "Pro - active"
-    if user.get("plan") == "active":
-        return "Locked - plan expired"
-    return "Free preview - locked"
+    return plans.plan_label(user)
 
 
 def public_user(user: dict) -> dict:
+    slug = plans.effective_plan(user)
     return {
         "id": user["id"],
         "email": user["email"],
         "name": user.get("name") or "",
         "plan": user.get("plan"),
+        "plan_tier": slug,
+        "plan_name": plans.plan_name(user),
         "is_owner": bool(user.get("is_owner")),
         "unlimited": is_unlimited(user),
         "active": has_access(user),

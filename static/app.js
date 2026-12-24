@@ -10,7 +10,7 @@
   const statusLabel = s => ({ ready: 'Video ready', scheduled: 'Scheduled', due: 'Due now', published: 'Published', ready_to_post: 'Ready to post', posted_manual: 'Posted by hand', failed: 'Failed' }[s] || s);
 
   const state = {
-    me: null, meta: null, trayCount: 0, clients: [], trends: null,
+    me: null, meta: null, trayCount: 0, clients: [], trends: null, plan: null,
     picked: null, makerCopy: null, makerPost: null, makerRender: '', bootMessage: '',
   };
   let renderSeq = 0;
@@ -48,17 +48,31 @@
   function openPaywall(detail) {
     const ov = $('#overlay');
     ov.innerHTML = `<div class="overlay"><div class="modal">
-      <div style="font-size:2rem">🔒</div>
-      <h2>Unlock PostPilot Pro</h2>
-      <p class="muted">${esc(detail || 'This feature needs an active plan.')}</p>
+      <div style="font-size:2rem">📋</div>
+      <h2>Plan limit reached</h2>
+      <p class="muted">${esc(detail || 'This needs a bigger plan.')}</p>
       <div class="row" style="margin-top:14px">
         <a class="btn" href="#/pricing" id="pwGo">See plans</a>
         <button class="btn ghost" id="pwClose">Not now</button>
       </div>
-      <p class="hint" style="margin-top:10px">This check runs on the server. Editing the page in your browser does not unlock anything.</p>
+      <p class="hint" style="margin-top:10px">This limit is checked on the server. Editing the page in your browser does not change it. Your saved data is never deleted.</p>
     </div></div>`;
     $('#pwClose').onclick = () => { ov.innerHTML = ''; };
     $('#pwGo').onclick = () => { ov.innerHTML = ''; };
+  }
+
+  function planBanner(plan) {
+    if (!plan) return '';
+    if (plan.unlimited) return `<div class="banner ok"><b>Owner account:</b> unlimited clients, videos and AI scripts.</div>`;
+    const l = plan.limits || {}, u = plan.usage || {};
+    const full = [];
+    if (l.clients && u.clients >= l.clients) full.push('clients');
+    if (l.videos && u.videos >= l.videos) full.push('videos');
+    if (l.ai && u.ai >= l.ai) full.push('AI scripts');
+    return `<div class="banner ${full.length ? 'warn' : 'info'}">
+      <b>${esc(plan.name)} plan</b> · Clients ${u.clients}/${l.clients} · Videos this month ${u.videos}/${l.videos} · AI scripts this month ${u.ai}/${l.ai}.${full.length ? ` <b>Limit reached: ${full.join(', ')}.</b> Upgrade for more.` : ''}
+      <a href="#/pricing"><b>See plans →</b></a>
+    </div>`;
   }
 
   function fmtNum(n) { n = Number(n || 0); return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : n.toLocaleString(); }
@@ -123,7 +137,7 @@
   // ------------------------------------------------------------ shell
   function renderTop() {
     const me = state.me;
-    const planClass = !me ? '' : me.unlimited ? 'owner' : me.active ? 'pro' : 'locked';
+    const planClass = !me ? '' : me.unlimited ? 'owner' : (me.plan_tier === 'creator' || me.plan_tier === 'business') ? 'pro' : 'locked';
     $('#top').innerHTML = `
       <a class="brand" href="${me ? '#/clients' : '/'}"><img class="logo" src="/static/img/logo.png" alt="PostPilot logo"><span>PostPilot</span></a>
       <div class="top-right">
@@ -161,7 +175,7 @@
       <div class="auth-wrap"><div class="card auth-card">
         <img class="logo-big" src="/static/img/icon-192.png" alt="PostPilot">
         <h1>${isSignup ? 'Create your PostPilot account' : 'Welcome back'}</h1>
-        <p class="muted small">${isSignup ? 'New accounts start on the free preview. Subscribe to unlock, or enter the owner master code in Settings if this is the owner.' : 'Log in to manage your clients.'}</p>
+        <p class="muted small">${isSignup ? 'New accounts start on the Free plan: 1 client, 3 videos a month and 10 AI scripts a month. Upgrade to Creator or Business anytime.' : 'Log in to manage your clients.'}</p>
         <form id="authForm">
           ${isSignup ? `<div class="field"><label for="a_name">Your name</label><input id="a_name" type="text" autocomplete="name" placeholder="e.g. Max"></div>` : ''}
           <div class="field"><label for="a_email">Email</label><input id="a_email" type="email" required autocomplete="email" placeholder="you@business.com"></div>
@@ -170,6 +184,7 @@
           <button class="btn block" id="authBtn" type="submit">${isSignup ? 'Create account' : 'Log in'}</button>
         </form>
         <p class="small muted" style="margin:12px 0 0;text-align:center">${isSignup ? 'Already have an account? <a href="#/login">Log in</a>' : 'New to PostPilot? <a href="#/signup">Create an account</a>'} · <a href="/">About PostPilot</a></p>
+        <p class="small muted" style="margin:8px 0 0;text-align:center"><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/data-deletion">Data deletion</a></p>
       </div></div>`;
     $('#authForm').onsubmit = async (ev) => {
       ev.preventDefault();
@@ -194,11 +209,11 @@
     const r = await api('/api/clients');
     if (seq !== renderSeq) return;
     state.clients = r.clients;
-    const me = state.me;
+    state.plan = r.plan || state.plan;
     view.innerHTML = `
       <div class="page-head"><div><h1>Your clients</h1><p class="muted small">One profile per business you manage.</p></div>
         <a class="btn" href="#/client/new">+ Add client</a></div>
-      ${!me.active ? `<div class="banner warn"><b>Free preview is locked.</b> You can look around, but adding clients, making videos and scheduling need an active plan. <a href="#/pricing"><b>See plans →</b></a></div>` : ''}
+      ${planBanner(r.plan || state.plan)}
       ${r.clients.length
         ? `<div class="grid">${r.clients.map(clientCard).join('')}</div>`
         : `<div class="card empty"><div class="big">🏢</div><h3>No clients yet</h3><p>Add your first business profile to start finding trends and making videos.</p><a class="btn" href="#/client/new">+ Add your first client</a></div>`}`;
@@ -325,7 +340,7 @@
     const r = await api('/api/clients/' + id);
     if (seq !== renderSeq) return;
     const c = r.client;
-    const tabs = [['trends', 'Trends'], ['maker', 'Maker'], ['posts', 'Posts & results']];
+    const tabs = [['trends', 'Trends'], ['maker', 'Maker'], ['posts', 'Posts & results'], ['calendar', 'Calendar'], ['report', 'Report']];
     view.innerHTML = `
       <div class="client-head">
         <a class="back" href="#/clients">← Clients</a>
@@ -348,6 +363,8 @@
     if (tab === 'trends') return renderTrends(body, c, seq);
     if (tab === 'maker') return renderMaker(body, c, seq);
     if (tab === 'posts') return renderClientPosts(body, c, seq);
+    if (tab === 'calendar') return renderCalendar(body, c, seq);
+    if (tab === 'report') return renderReport(body, c, seq);
     location.hash = `#/client/${c.id}/trends`;
   }
 
@@ -607,7 +624,139 @@
     };
   }
 
+  // ------------------------------------------------------------ calendar tab
+  function monthLabel(month) {
+    const [y, m] = month.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  }
+  function shiftMonth(month, delta) {
+    const [y, m] = month.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+  async function renderCalendar(body, c, seq, month, selectedDay) {
+    const nowMonth = new Date().toISOString().slice(0, 7);
+    month = month || nowMonth;
+    let data;
+    try { data = await api(`/api/calendar?client_id=${c.id}&month=${encodeURIComponent(month)}`); }
+    catch (e) { if (seq === renderSeq) body.innerHTML = `<div class="banner err">${esc(e.detail || e.message)}</div>`; return; }
+    if (seq !== renderSeq) return;
+    const [y, m] = month.split('-').map(Number);
+    const firstDow = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7; // Monday first
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const today = new Date().toISOString().slice(0, 10);
+    const dayKeys = Object.keys(data.days || {}).sort();
+    let sel = selectedDay || (dayKeys.includes(today) ? today : dayKeys[0]) || '';
+    const cells = [];
+    for (let i = 0; i < firstDow; i++) cells.push('<span class="cal-blank"></span>');
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${month}-${String(d).padStart(2, '0')}`;
+      const items = (data.days || {})[key] || [];
+      const count = b => items.filter(x => x.bucket === b).length;
+      const s = count('scheduled'), p = count('posted'), f = count('failed');
+      const dots = [
+        s ? `<span class="cal-dot scheduled">${s}</span>` : '',
+        p ? `<span class="cal-dot posted">${p}</span>` : '',
+        f ? `<span class="cal-dot failed">${f}</span>` : '',
+      ].join('');
+      cells.push(`<button type="button" class="cal-cell ${key === today ? 'today' : ''} ${key === sel ? 'sel' : ''}" data-day="${key}"><span class="cal-num">${d}</span><span class="cal-dots">${dots}</span></button>`);
+    }
+    body.innerHTML = `
+      <div class="card">
+        <div class="row between">
+          <button class="btn ghost small" id="calPrev">←</button>
+          <b>${esc(monthLabel(month))}</b>
+          <button class="btn ghost small" id="calNext">→</button>
+        </div>
+        <div class="cal-week">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(x => `<span>${x}</span>`).join('')}</div>
+        <div class="cal-grid">${cells.join('')}</div>
+        <div class="row small muted" style="margin-top:8px">
+          <span><span class="cal-dot scheduled">•</span> Scheduled</span>
+          <span><span class="cal-dot posted">•</span> Posted</span>
+          <span><span class="cal-dot failed">•</span> Failed</span>
+          <span style="margin-left:auto">${data.total} post${data.total === 1 ? '' : 's'} this month</span>
+        </div>
+      </div>
+      <div class="card" id="calDay"></div>`;
+    const dayEl = $('#calDay');
+    function paintDay() {
+      $$('.cal-cell', body).forEach(b => b.classList.toggle('sel', b.dataset.day === sel));
+      if (!sel) { dayEl.innerHTML = '<p class="small muted" style="margin:0">Tap a day to see its posts.</p>'; return; }
+      const items = (data.days || {})[sel] || [];
+      const niceDate = new Date(sel + 'T00:00:00Z').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+      dayEl.innerHTML = `<h3>${esc(niceDate)}</h3>` + (items.length
+        ? `<div class="stack">${items.map(x => `<div class="cal-item">
+            <div class="row between"><b class="small">${esc(x.title || 'Untitled')}</b><span class="badge st-${x.bucket === 'posted' ? 'published' : x.bucket === 'failed' ? 'failed' : 'scheduled'}">${esc(statusLabel(x.status))}</span></div>
+            <div class="row small muted" style="margin-top:4px"><span>${pName(x.platform)}</span><span>${esc(x.client_name || '')}</span><span>${esc(fmtDT(x.at))}</span></div>
+            ${x.error ? `<p class="small" style="color:var(--warn);margin:4px 0 0">${esc(x.error)}</p>` : ''}
+          </div>`).join('')}</div>`
+        : '<p class="small muted" style="margin:0">No posts on this day.</p>');
+    }
+    paintDay();
+    $$('.cal-cell', body).forEach(b => { b.onclick = () => { sel = b.dataset.day; paintDay(); }; });
+    $('#calPrev').onclick = () => renderCalendar(body, c, seq, shiftMonth(month, -1));
+    $('#calNext').onclick = () => renderCalendar(body, c, seq, shiftMonth(month, 1));
+  }
+
+  // ------------------------------------------------------------ weekly report tab
+  function shiftYmd(ymd, deltaDays) {
+    const d = new Date(ymd + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + deltaDays);
+    return d.toISOString().slice(0, 10);
+  }
+  async function renderReport(body, c, seq, start) {
+    let r;
+    try { r = await api(`/api/clients/${c.id}/report${start ? '?start=' + encodeURIComponent(start) : ''}`); }
+    catch (e) { if (seq === renderSeq) body.innerHTML = `<div class="banner err">${esc(e.detail || e.message)}</div>`; return; }
+    if (seq !== renderSeq) return;
+    const top = r.top_post;
+    body.innerHTML = `
+      <div class="card">
+        <div class="row between">
+          <div><b>${esc(r.start)} to ${esc(r.end)}</b><br><span class="small muted">Weekly report for ${esc(r.client_name)}.</span></div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn ghost small" id="repPrev">← Previous week</button>
+          <button class="btn ghost small" id="repNext">Next week →</button>
+        </div>
+      </div>
+      <div class="tiles" style="margin:12px 0">
+        <div class="tile"><b>${r.posts_made}</b><span>Posts made</span></div>
+        <div class="tile"><b>${r.videos_made}</b><span>Videos made</span></div>
+        <div class="tile"><b>${r.posts_failed}</b><span>Posts failed</span></div>
+        <div class="tile"><b>${top ? fmtNum(top.views) : '—'}</b><span>Top post views</span></div>
+      </div>
+      <div class="card"><h3>Summary</h3><p style="margin:0">${esc(r.summary)}</p></div>
+      <div class="card"><h3>Top post by views</h3>${top
+        ? `<p style="margin:0"><b>${esc(top.title || 'Untitled')}</b> · ${pName(top.platform)}<br><span class="small muted">${fmtNum(top.views)} views · ${fmtNum(top.likes)} likes · ${fmtNum(top.comments)} comments${top.published_at ? ' · ' + esc(fmtDT(top.published_at)) : ''}</span></p>`
+        : '<p class="small muted" style="margin:0">Views data is not available yet. Post a video and tap Refresh stats in Posts &amp; results to fill this in.</p>'}</div>`;
+    $('#repPrev').onclick = () => renderReport(body, c, seq, shiftYmd(r.start, -7));
+    $('#repNext').onclick = () => renderReport(body, c, seq, shiftYmd(r.start, 7));
+  }
+
   // ------------------------------------------------------------ posts & results tab
+  function approvalBlock(p) {
+    const a = p.approval || {};
+    const active = !!a.link_active;
+    if (!active && !a.status) {
+      return `<div class="row" style="margin-top:8px"><button class="btn soft small" data-act="approval-new" data-id="${p.id}">🔗 Approval link</button></div>`;
+    }
+    const chip = a.status === 'approved' ? '<span class="chip ok">Client approved</span>'
+      : a.status === 'changes' ? '<span class="chip warn">Changes requested</span>'
+        : (active ? '<span class="chip">Waiting for client</span>' : '<span class="chip off">Link revoked</span>');
+    const url = active && a.token ? `${location.origin}/approve/${a.token}` : '';
+    return `<div class="approval-box">
+      <div class="row between"><b class="small">Client approval</b>${chip}</div>
+      ${a.note ? `<p class="small" style="margin:6px 0 0"><b>Client note:</b> ${esc(a.note)}</p>` : ''}
+      ${a.decided_at ? `<p class="small muted" style="margin:4px 0 0">Answered ${esc(fmtDT(a.decided_at))}</p>` : ''}
+      ${url ? `<div class="copybox" style="margin:6px 0">${esc(url)}</div>
+        <div class="row"><button class="btn ghost small" data-copy="${esc(url)}">Copy link</button>
+          <a class="btn ghost small" href="${esc(url)}" target="_blank" rel="noopener">Open page</a>
+          <button class="btn soft small" data-act="approval-new" data-id="${p.id}">New link</button>
+          <button class="btn danger small" data-act="approval-revoke" data-id="${p.id}">Revoke</button></div>`
+        : `<div class="row" style="margin-top:6px"><button class="btn soft small" data-act="approval-new" data-id="${p.id}">Create new link</button></div>`}
+    </div>`;
+  }
   function postCard(p) {
     const st = p.stats || {};
     const hasStats = p.status === 'published' || p.status === 'posted_manual';
@@ -628,6 +777,7 @@
           ${['scheduled', 'due', 'ready', 'failed'].includes(p.status) ? `<button class="btn soft small" data-act="publish" data-id="${p.id}">Publish now</button>` : ''}
           <button class="btn danger small" data-act="delete" data-id="${p.id}">Delete</button>
         </div>
+        ${approvalBlock(p)}
         ${renderCopyDetails(p, false)}
       </div>
     </article>`;
@@ -669,6 +819,15 @@
       if (!btn) return;
       const act = btn.dataset.act, id = Number(btn.dataset.id);
       const p = r.posts.find(x => x.id === id);
+      if (act === 'approval-new' || act === 'approval-revoke') {
+        btn.disabled = true;
+        try {
+          const res = await api(`/api/posts/${id}/approval-link`, { method: act === 'approval-revoke' ? 'DELETE' : 'POST' });
+          toast(res.message, 'ok');
+          renderClientPosts(body, c, seq);
+        } catch (e) { if (e.status !== 402) toast(e.detail || e.message, 'err'); btn.disabled = false; }
+        return;
+      }
       if (act === 'publish' && p) {
         btn.disabled = true; btn.textContent = 'Publishing…';
         try {
@@ -731,67 +890,79 @@
   }
 
   // ------------------------------------------------------------ pricing
-  function planCard(cur, amount, label, unlimited, testMode, canSim) {
-    const sym = cur === 'NGN' ? '₦' : '$';
-    const num = Number(amount || 0);
-    const shown = cur === 'NGN' ? Math.round(num).toLocaleString() : (Number.isInteger(num) ? String(num) : num.toFixed(2));
-    return `<div class="card plan">
-      <span class="cur">${label}</span>
-      <div class="price">${sym}${shown}<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span></div>
-      <ul><li>Unlimited clients, any niche</li><li>Trends + video maker</li><li>Auto captions per platform</li><li>Scheduling + ready-to-post tray</li><li>Posting to TikTok, Instagram, YouTube</li></ul>
-      ${unlimited ? `<button class="btn ghost block" disabled>Unlimited access active</button>`
-        : testMode && canSim ? `<button class="btn block" data-sim="${cur}">Simulate payment (${cur})</button>`
-          : testMode ? `<button class="btn ghost block" disabled>Payments not set up yet</button>`
-            : `<button class="btn block" data-buy="${cur}">Subscribe with Paystack (${cur})</button>`}
+  function planCard(plan, current, unlimited, testMode, canSim, codeOk) {
+    const isCurrent = current === plan.slug;
+    const price = plan.price_ngn
+      ? `₦${Number(plan.price_ngn).toLocaleString()}<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span>`
+      : `₦0<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span>`;
+    let action = '';
+    if (unlimited) action = `<button class="btn ghost block" disabled>Owner: unlimited</button>`;
+    else if (isCurrent) action = `<button class="btn ghost block" disabled>Current plan</button>`;
+    else if (plan.slug === 'free') action = `<p class="small muted" style="margin:0">Your paid plan includes more than Free.</p>`;
+    else if (testMode && canSim) action = `<button class="btn block" data-sim="${plan.slug}">Simulate ${esc(plan.name)} payment</button>`;
+    else if (testMode) action = `<button class="btn ghost block" disabled>Payments not set up yet</button>`;
+    else if (!codeOk) action = `<button class="btn ghost block" disabled>Plan code not set yet</button><p class="hint" style="margin-top:6px">Set PAYSTACK_PLAN_${plan.slug.toUpperCase()} on the server, then reload.</p>`;
+    else action = `<button class="btn block" data-buy="${plan.slug}">${current === 'free' ? 'Upgrade' : 'Switch'} to ${esc(plan.name)}</button>`;
+    return `<div class="card plan ${isCurrent ? 'current' : ''}">
+      <div class="row between"><span class="cur">${esc(plan.name)}</span>${isCurrent ? '<span class="chip brand">Your plan</span>' : ''}</div>
+      <div class="price">${price}</div>
+      <ul>
+        <li><b>${plan.clients}</b> client${plan.clients === 1 ? '' : 's'}</li>
+        <li><b>${plan.videos}</b> videos a month</li>
+        <li><b>${plan.ai}</b> AI scripts a month</li>
+        <li>Trends, video maker, captions</li>
+        <li>Scheduling, tray and results</li>
+        <li>Approval links, calendar, weekly report</li>
+      </ul>
+      <p class="hint" style="margin:0 0 10px">${plan.price_ngn ? 'Billed monthly with Paystack. Pay in Naira.' : 'No card needed.'}</p>
+      ${action}
     </div>`;
   }
   async function renderPricing(view, seq) {
-    const r = await api('/api/auth/me');
+    const [pl, meR] = await Promise.all([api('/api/plan'), api('/api/auth/me')]);
     if (seq !== renderSeq) return;
-    state.me = r.user;
+    state.me = meR.user;
+    state.plan = pl.plan;
     renderTop();
     const me = state.me;
-    const testMode = !!(state.meta && state.meta.billing && state.meta.billing.test_mode);
-    const canSim = !!(state.meta && state.meta.billing && state.meta.billing.simulate);
-    // Prices come from /api/meta (server default in billing.py or env override).
-    const prices = (state.meta && state.meta.billing && state.meta.billing.prices) || {};
-    const unlimited = me.unlimited;
+    const plan = pl.plan || {};
+    const plans = pl.plans || [];
+    const testMode = !!pl.test_mode;
+    const canSim = !!pl.simulate;
+    const codes = pl.plan_codes || {};
+    const current = plan.slug || 'free';
+    const unlimited = !!me.unlimited;
     const expiry = me.plan_expires_at ? fmtDT(me.plan_expires_at) : '';
+    const u = plan.usage || {}, l = plan.limits || {};
     view.innerHTML = `
-      <div class="page-head"><div><h1>Pricing</h1><p class="muted small">One monthly plan: unlimited clients, videos and scheduling. Pay with Paystack in Naira or US Dollars.</p></div></div>
+      <div class="page-head"><div><h1>Plans</h1><p class="muted small">Pick the plan that fits. Limits are checked on the server. Changing plan never deletes your data.</p></div></div>
       <div class="card" style="margin-bottom:12px">
         <div class="row between">
           <div><b>${esc(me.email)}</b><br><span class="small muted">${esc(me.plan_label)}${expiry ? ` · access until ${esc(expiry)}` : ''}</span></div>
-          <span class="pill ${unlimited ? 'owner' : me.active ? 'pro' : 'locked'}">${esc(me.plan_label)}</span>
+          <span class="pill ${unlimited ? 'owner' : (current === 'creator' || current === 'business') ? 'pro' : 'locked'}">${esc(me.plan_label)}</span>
         </div>
+        ${!unlimited && plan.limits ? `<div class="small muted" style="margin-top:8px">This month: clients ${u.clients}/${l.clients} · videos ${u.videos}/${l.videos} · AI scripts ${u.ai}/${l.ai}</div>` : ''}
       </div>
       ${testMode ? `<div class="banner warn"><b>TEST MODE.</b> Paystack keys are not set on this server yet. ${canSim ? 'Local dev mode is on: use <b>Simulate payment</b> below to try the paid flow. No real money moves.' : 'Payments are not available right now.'}</div>` : ''}
-      ${unlimited ? `<div class="banner ok">🎉 This account has <b>unlimited access</b> (owner account or master code). You do not need to pay.</div>` : ''}
-      ${me.plan === 'active' && !unlimited && expiry ? `<div class="banner ok">Your Pro plan is active until <b>${esc(expiry)}</b>. Paying again adds 30 more days from the end date.</div>` : ''}
+      ${unlimited ? `<div class="banner ok">🎉 This account has <b>unlimited access</b> (owner account). You do not need to pay.</div>` : ''}
+      ${!unlimited && current !== 'free' && expiry ? `<div class="banner ok">Your ${esc(me.plan_name || '')} plan is active until <b>${esc(expiry)}</b>. Paying again adds 30 more days from the end date.</div>` : ''}
       <div class="plans">
-        ${planCard('NGN', prices.NGN, 'Nigeria · Naira', unlimited, testMode, canSim)}
-        ${planCard('USD', prices.USD, 'International · US Dollars', unlimited, testMode, canSim)}
+        ${plans.map(p => planCard(p, current, unlimited, testMode, canSim, !!codes[p.slug])).join('')}
       </div>
-      <div class="card" style="margin-top:12px">
-        <div class="row between">
-          <div><b>Paddle (GBP / EUR)</b><br><span class="small muted">For UK and EU buyers. The billing layer is ready for Paddle; it turns on when Paddle keys are added in Settings.</span></div>
-          <span class="chip off">Coming soon</span>
-        </div>
-      </div>
-      <div class="card" style="margin-top:12px"><b>What you get</b>
+      <div class="card" style="margin-top:12px"><b>All plans include</b>
         <ul class="small muted" style="margin:8px 0 0;padding-left:18px">
-          <li>Unlimited client profiles (any topic, any niche)</li>
-          <li>Trends: Google Trends, Reddit, YouTube (optional key), curated ideas, music picks</li>
-          <li>Vertical 1080×1920 video maker with title card, captions, beat cuts and free music</li>
-          <li>Per-platform captions and hashtags (templates always work, AI key optional)</li>
-          <li>Scheduling, publish now, ready-to-post tray, and a results page per client</li>
+          <li>Trends, vertical 1080×1920 video maker and per-platform captions</li>
+          <li>Scheduling, publish now, ready-to-post tray and results</li>
+          <li>Read-only client approval links (Approve / Request changes)</li>
+          <li>Monthly calendar and a simple weekly report per client</li>
         </ul>
-      </div>`;
+      </div>
+      <p class="small muted" style="text-align:center;margin:14px 0 0"><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/data-deletion">Data deletion</a></p>`;
     $$('[data-sim]', view).forEach(b => {
       b.onclick = async () => {
         b.disabled = true;
         try {
-          const res = await api('/api/billing/simulate', { method: 'POST', body: { currency: b.dataset.sim } });
+          const res = await api('/api/billing/simulate', { method: 'POST', body: { plan: b.dataset.sim, currency: 'NGN' } });
           state.me = res.user; toast(res.message, 'ok'); render();
         } catch (e) { toast(e.detail || e.message, 'err'); b.disabled = false; }
       };
@@ -799,26 +970,25 @@
     $$('[data-buy]', view).forEach(b => {
       b.onclick = async () => {
         b.disabled = true; b.textContent = 'Opening Paystack…';
+        const name = (plans.find(p => p.slug === b.dataset.buy) || {}).name || b.dataset.buy;
         try {
-          const res = await api('/api/billing/checkout', { method: 'POST', body: { currency: b.dataset.buy } });
+          const res = await api('/api/billing/checkout', { method: 'POST', body: { plan: b.dataset.buy, currency: 'NGN' } });
           if (res.authorization_url) { window.location.href = res.authorization_url; return; }
           if (res.already_unlimited) toast(res.message, 'ok');
           else if (res.test_mode) toast(res.message, 'ok');
           render();
-        } catch (e) { toast(e.detail || e.message, 'err'); b.disabled = false; b.textContent = 'Subscribe with Paystack (' + b.dataset.buy + ')'; }
+        } catch (e) { toast(e.detail || e.message, 'err'); b.disabled = false; b.textContent = 'Upgrade to ' + name; }
       };
     });
   }
 
   // ------------------------------------------------------------ settings
   const SETTING_GROUPS = [
-    { title: 'Payments — Paystack (NGN + USD)', note: 'Secret key stays on the server. Create one recurring monthly plan per currency in Paystack and paste the plan codes here. Leave the secret key empty to stay in test mode.', fields: [
+    { title: 'Payments — Paystack (Creator ₦3,000 · Business ₦10,000)', note: 'Secret key stays on the server. Create two recurring monthly plans in Paystack (NGN 3,000 for Creator and NGN 10,000 for Business) and paste the plan codes here, or set PAYSTACK_PLAN_CREATOR and PAYSTACK_PLAN_BUSINESS in the server environment. Leave the secret key empty to stay in test mode.', fields: [
       ['paystack_secret_key', 'Paystack secret key', 'sk_live_… or sk_test_…'],
       ['paystack_public_key', 'Paystack public key', 'pk_live_… or pk_test_…'],
-      ['paystack_plan_ngn', 'Recurring plan code (NGN)', 'PLN_…'],
-      ['paystack_plan_usd', 'Recurring plan code (USD)', 'PLN_…'],
-      ['price_ngn', 'Price per month (NGN)', ''],
-      ['price_usd', 'Price per month (USD)', ''],
+      ['paystack_plan_creator', 'Creator monthly plan code (NGN 3,000)', 'PLN_…'],
+      ['paystack_plan_business', 'Business monthly plan code (NGN 10,000)', 'PLN_…'],
     ] },
     { title: 'AI script writer — Gemini (primary)', note: 'Uses the existing AI_* settings as Gemini. Groq fallback is in its own group below.', fields: [
       ['ai_api_key', 'API key', 'AIza… or sk-…'], ['ai_base_url', 'Base URL', 'https://generativelanguage.googleapis.com/v1beta/openai'], ['ai_model', 'Model', 'gemini-2.0-flash'],
@@ -886,30 +1056,66 @@
     if (seq !== renderSeq) return;
     const me = state.me;
     const expiry = me.plan_expires_at ? fmtDT(me.plan_expires_at) : '';
+    const accountCard = me.is_owner
+      ? `<div class="card"><h3>Account</h3>
+          <p class="small muted">${esc(me.email)} · ${esc(me.plan_label)}${expiry ? ` · access until ${esc(expiry)}` : ''}</p>
+          <p class="hint" style="margin:0">Owner account: unlimited clients, videos and AI scripts. <a href="#/pricing">See plan usage →</a></p>
+        </div>`
+      : r.allow_master_entry
+        ? `<div class="card"><h3>First-time owner setup</h3>
+            <p class="small muted">No owner account exists yet on this server. Enter the master backup code to make this account the owner (unlimited).</p>
+            <form id="masterForm" class="row">
+              <div class="field grow" style="margin:0"><label for="s_master">Master backup code (owner)</label><input id="s_master" type="password" placeholder="Enter the owner master code" autocomplete="off"></div>
+              <button class="btn" type="submit" style="align-self:flex-end">Unlock unlimited</button>
+            </form>
+            <p class="hint" style="margin-top:8px">Find the code in the <code>MASTER_CODE</code> setting or in <code>data/master_code.txt</code>. It is never shown in the server log.</p>
+          </div>`
+        : `<div class="card"><h3>Account</h3>
+            <p class="small muted">${esc(me.email)} · ${esc(me.plan_label)}${expiry ? ` · access until ${esc(expiry)}` : ''}</p>
+            <p class="small muted" style="margin:0"><a href="#/pricing">See plans and usage →</a></p>
+          </div>`;
     view.innerHTML = `
-      <div class="page-head"><div><h1>Settings</h1><p class="muted small">Account, master code and server-side credentials.</p></div></div>
-      <div class="card">
-        <h3>Account</h3>
-        <p class="small muted">${esc(me.email)} · ${esc(me.plan_label)}${expiry ? ` · access until ${esc(expiry)}` : ''}</p>
-        <form id="masterForm" class="row">
-          <div class="field grow" style="margin:0"><label for="s_master">Master backup code (owner)</label><input id="s_master" type="password" placeholder="Enter the owner master code" autocomplete="off"></div>
-          <button class="btn" type="submit" style="align-self:flex-end">Unlock unlimited</button>
-        </form>
-        <p class="hint" style="margin-top:8px">The master code makes this account the owner with unlimited access. Find it in the <code>MASTER_CODE</code> setting or in <code>data/master_code.txt</code>. It is never shown in the server log.</p>
-      </div>
+      <div class="page-head"><div><h1>Settings</h1><p class="muted small">Account, plan and data.</p></div></div>
+      ${accountCard}
       ${me.is_owner ? `<div class="card"><h3>Automation status</h3><div class="row">
         <span class="chip ${(state.meta && state.meta.youtube_oauth) ? 'ok' : 'off'}">YouTube sign-in: ${(state.meta && state.meta.youtube_oauth) ? 'on' : 'off'}</span>
         <span class="chip ${(state.meta && state.meta.cron_configured) ? 'ok' : 'off'}">Auto publish cron: ${(state.meta && state.meta.cron_configured) ? 'on' : 'off'}</span>
         <span class="chip ${(state.meta && state.meta.storage && state.meta.storage.configured) ? 'ok' : 'off'}">Video storage: ${(state.meta && state.meta.storage && state.meta.storage.configured) ? 'Backblaze B2' : 'local disk'}</span>
         <span class="chip ${(state.meta && state.meta.render && state.meta.render.browser_worker) ? 'ok' : 'off'}">Renderer: ${esc((state.meta && state.meta.render && state.meta.render.mode) || 'server ffmpeg')}</span>
       </div><p class="hint" style="margin-top:8px">Set GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET for YouTube sign-in, CRON_SECRET for auto publish, B2_KEY_ID / B2_APP_KEY / B2_BUCKET / B2_ENDPOINT / B2_REGION for storage, and BROWSER_RENDER_URL for the browser worker in the server environment.</p></div>` : ''}
-      ${r.fields ? renderOwnerSettings(r) : `<div class="card"><h3>Server credentials</h3><p class="small muted">Only the owner account can view or change platform keys. They are stored on the server only, never in the browser code and never in git.</p></div>`}`;
-    $('#masterForm').onsubmit = async (ev) => {
+      ${r.fields ? renderOwnerSettings(r) : `<div class="card"><h3>Server credentials</h3><p class="small muted">Only the owner account can view or change platform keys. They are stored on the server only, never in the browser code and never in git.</p></div>`}
+      <div class="card">
+        <h3>Legal and data</h3>
+        <p class="small muted">Read the <a href="/terms" target="_blank" rel="noopener">Terms of service</a>, <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a> and <a href="/data-deletion" target="_blank" rel="noopener">Data deletion</a> pages.</p>
+        <details>
+          <summary>Delete my account and data</summary>
+          <p class="small muted">This deletes your account, clients, posts, videos, captions, connected tokens and monthly usage counts. Billing and payment records stay for accounting and tax. This cannot be undone.</p>
+          <form id="deleteForm" class="stack">
+            <div class="field"><label for="d_pass">Your password</label><input id="d_pass" type="password" autocomplete="current-password" required></div>
+            <div class="field"><label for="d_confirm">Type DELETE to confirm</label><input id="d_confirm" type="text" autocomplete="off" placeholder="DELETE" required></div>
+            <button class="btn danger" type="submit" id="deleteBtn">Delete my account</button>
+          </form>
+        </details>
+      </div>`;
+    const mf = $('#masterForm');
+    if (mf) mf.onsubmit = async (ev) => {
       ev.preventDefault();
       try {
         const res = await api('/api/settings/master-code', { method: 'POST', body: { code: $('#s_master').value } });
         state.me = res.user; toast(res.message, 'ok'); render();
       } catch (e) { toast(e.detail || e.message, 'err'); }
+    };
+    const df = $('#deleteForm');
+    if (df) df.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (!confirm('Delete your account and all your data? This cannot be undone. Billing records stay.')) return;
+      const btn = $('#deleteBtn'); btn.disabled = true; btn.textContent = 'Deleting…';
+      try {
+        const res = await api('/api/account/delete', { method: 'POST', body: { password: $('#d_pass').value, confirm: $('#d_confirm').value.trim() } });
+        toast(res.message || 'Account deleted.', 'ok');
+        state.me = null; state.clients = []; state.plan = null;
+        setTimeout(() => { window.location.href = '/'; }, 900);
+      } catch (e) { toast(e.detail || e.message, 'err'); btn.disabled = false; btn.textContent = 'Delete my account'; }
     };
     if (r.fields) bindOwnerSettings(view);
   }

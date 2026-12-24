@@ -48,6 +48,8 @@ DB_PATH = Path(os.environ.get("POSTPILOT_DB", str(DATA_DIR / "postpilot.db")))
 ENV_MAP = {
     "paystack_secret_key": "PAYSTACK_SECRET_KEY",
     "paystack_public_key": "PAYSTACK_PUBLIC_KEY",
+    "paystack_plan_creator": "PAYSTACK_PLAN_CREATOR",
+    "paystack_plan_business": "PAYSTACK_PLAN_BUSINESS",
     "paystack_plan_ngn": "PAYSTACK_PLAN_NGN",
     "paystack_plan_usd": "PAYSTACK_PLAN_USD",
     "price_ngn": "PRICE_NGN",
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
     plan TEXT NOT NULL DEFAULT 'locked',
+    plan_tier TEXT NOT NULL DEFAULT 'free',
     is_owner INTEGER NOT NULL DEFAULT 0,
     unlimited INTEGER NOT NULL DEFAULT 0,
     plan_expires_at TEXT,
@@ -136,6 +139,11 @@ CREATE TABLE IF NOT EXISTS posts (
     claimed_at TEXT,
     media_object_key TEXT,
     thumb_object_key TEXT,
+    approval_token TEXT,
+    approval_status TEXT NOT NULL DEFAULT '',
+    approval_note TEXT NOT NULL DEFAULT '',
+    approval_decided_at TEXT,
+    approval_revoked INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS payments (
@@ -177,6 +185,13 @@ CREATE TABLE IF NOT EXISTS oauth_states (
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS video_usage (
+    user_id INTEGER NOT NULL,
+    month TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, month)
+);
+CREATE INDEX IF NOT EXISTS idx_posts_approval_token ON posts(approval_token);
 CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
 CREATE INDEX IF NOT EXISTS idx_posts_client ON posts(client_id);
 CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id);
@@ -274,20 +289,32 @@ POST_EXTRA_COLUMNS = (
     ("claimed_at", "TEXT"),
     ("media_object_key", "TEXT"),
     ("thumb_object_key", "TEXT"),
+    ("approval_token", "TEXT"),
+    ("approval_status", "TEXT NOT NULL DEFAULT ''"),
+    ("approval_note", "TEXT NOT NULL DEFAULT ''"),
+    ("approval_decided_at", "TEXT"),
+    ("approval_revoked", "INTEGER NOT NULL DEFAULT 0"),
+)
+USER_EXTRA_COLUMNS = (
+    ("plan_tier", "TEXT NOT NULL DEFAULT 'free'"),
 )
 
 
-def _ensure_columns(conn) -> None:
+def _table_columns(conn, table: str) -> set[str]:
     if use_postgres():
         rows = conn.execute(
-            "SELECT column_name FROM information_schema.columns WHERE table_name='posts'"
+            "SELECT column_name FROM information_schema.columns WHERE table_name=?", (table,)
         ).fetchall()
-        existing = {r["column_name"] for r in rows}
-    else:
-        existing = {r["name"] for r in conn.execute("PRAGMA table_info(posts)").fetchall()}
-    for name, ddl in POST_EXTRA_COLUMNS:
-        if name not in existing:
-            conn.execute(f"ALTER TABLE posts ADD COLUMN {name} {ddl}")
+        return {r["column_name"] for r in rows}
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _ensure_columns(conn) -> None:
+    for table, extra in (("posts", POST_EXTRA_COLUMNS), ("users", USER_EXTRA_COLUMNS)):
+        existing = _table_columns(conn, table)
+        for name, ddl in extra:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
 
 def init_db() -> None:

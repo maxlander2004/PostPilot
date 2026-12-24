@@ -69,7 +69,7 @@
           <a class="btn light" href="/app#/signup">Start free →</a>
           <a class="btn outline" href="#pricing">See pricing</a>
         </div>
-        <small>No card needed to look around. {% if test_mode %}Payments are not set up on this server yet.{% endif %}</small>
+        <small>Start on the Free plan: 1 client, 3 videos a month and 10 AI scripts a month. No card needed. {% if test_mode %}Payments are not set up on this server yet.{% endif %}</small>
       </div>
       <div class="phone" aria-hidden="true">
         <div class="screen">
@@ -99,6 +99,9 @@
         <div class="feat"><div class="ico">✍️</div><h3>Captions per platform</h3><p>Title, description and hashtags written for TikTok, Instagram and YouTube from the client's voice. Templates always work; add an AI key for better copy.</p></div>
         <div class="feat"><div class="ico">🗓️</div><h3>Scheduled posting</h3><p>Set posting times per client (Africa/Lagos by default). The scheduler marks due posts, and you publish with one tap.</p></div>
         <div class="feat"><div class="ico">📥</div><h3>Ready-to-post tray</h3><p>No connected account yet? Each post lands in the tray with a download link and copy-ready captions for every platform.</p></div>
+        <div class="feat"><div class="ico">✅</div><h3>Client approval links</h3><p>Send a read-only link with no login. The client watches the video and taps Approve or Request changes. Revoke or replace any link at any time.</p></div>
+        <div class="feat"><div class="ico">🗓️</div><h3>Month calendar</h3><p>See scheduled, posted and failed posts for each client in a phone-friendly month view. Tap a day to list that day's posts.</p></div>
+        <div class="feat"><div class="ico">📊</div><h3>Weekly reports</h3><p>A light weekly report per client: posts made, videos made, posts failed, the top post by views when data exists, and a plain summary.</p></div>
       </div>
     </div>
   </section>
@@ -118,34 +121,25 @@
   <section class="block" id="pricing">
     <div class="lp-wrap">
       <div class="sec-head">
-        <h2>Simple monthly pricing</h2>
-        <p>Pay with Paystack. Nigerian Naira or US Dollars. Cancel anytime.</p>
+        <h2>Three simple plans</h2>
+        <p>Pay with Paystack in Naira. Cancel anytime. Start on Free. Limits are checked on the server and your data is never deleted when a plan drops.</p>
       </div>
       <div class="plans">
+        {% for p in plans %}
         <div class="card plan">
-          <span class="cur">Nigeria · NGN</span>
-          <div class="price">₦{{ "{:,.0f}".format(pricing.NGN) }}<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span></div>
+          <span class="cur">{{ p.name }}</span>
+          <div class="price">{% if p.price_ngn %}₦{{ "{:,.0f}".format(p.price_ngn) }}{% else %}₦0{% endif %}<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span></div>
           <ul>
-            <li>Unlimited clients</li>
+            <li><b>{{ p.clients }}</b> client{% if p.clients != 1 %}s{% endif %}</li>
+            <li><b>{{ p.videos }}</b> videos a month</li>
+            <li><b>{{ p.ai }}</b> AI scripts a month</li>
             <li>Trends, video maker, captions</li>
-            <li>Scheduling and ready-to-post tray</li>
-            <li>TikTok, Instagram and YouTube posting</li>
-            <li>Results page per client</li>
+            <li>Scheduling, tray and results</li>
+            <li>Approval links, calendar, weekly report</li>
           </ul>
-          <a class="btn block" href="/app#/signup">Start free, then subscribe</a>
+          <a class="btn block {% if not p.price_ngn %}ghost{% endif %}" href="/app#/signup">{% if p.price_ngn %}Choose {{ p.name }}{% else %}Start free{% endif %}</a>
         </div>
-        <div class="card plan">
-          <span class="cur">International · USD</span>
-          <div class="price">${{ "{:,.0f}".format(pricing.USD) }}<span class="muted" style="font-size:.95rem;font-weight:600"> / month</span></div>
-          <ul>
-            <li>Everything in the NGN plan</li>
-            <li>Pay with any USD card via Paystack</li>
-            <li>GBP and EUR with Paddle coming later</li>
-            <li>Same account, switch currency anytime</li>
-            <li>Owner account is always free</li>
-          </ul>
-          <a class="btn block ghost" href="/app#/signup">Start free, then subscribe</a>
-        </div>
+        {% endfor %}
       </div>
       {% if test_mode %}
       <div class="banner warn" style="margin-top:16px">Payments are not set up on this server yet: Paystack keys are missing.{% if simulate %} Local dev mode is on, so a test account can use <b>Simulate payment</b> on the Pricing page. No real money moves.{% endif %}</div>
@@ -157,7 +151,8 @@
     <div class="lp-wrap faq">
       <div class="sec-head"><h2>Questions</h2></div>
       <div class="card"><h3>Do my client accounts need to be connected to use PostPilot?</h3><p>No. You can make videos, write captions and schedule today. Until an account is connected, posts go to the Ready to post tray with a download link and caption to copy.</p></div>
-      <div class="card"><h3>Is my paid access checked in the browser?</h3><p>No. Every paid feature is checked on the server. Even with the source code, nothing unlocks without a paid or owner account.</p></div>
+      <div class="card"><h3>Are plan limits checked in the browser?</h3><p>No. Client, video and AI script limits and paid access are checked on the server. Editing the page in your browser does not change a limit. When a limit is hit, the app says which limit it is and how to upgrade. Your data is never deleted when a plan drops or expires.</p></div>
+      <div class="card"><h3>What is the owner account?</h3><p>The owner account is free and unlimited. Only the owner master code turns an account into the owner. Normal users never see server API keys or the master code area.</p></div>
       <div class="card"><h3>Which platforms are supported?</h3><p>TikTok (Content Posting API), Instagram (Graph API, business account) and YouTube (Data API). Each platform needs its own developer app from you; the README explains exactly what to create.</p></div>
       <div class="card"><h3>Can I use it on my phone?</h3><p>Yes. The whole app is built for a phone screen first, with a bottom tab bar and large tap targets. It installs to your home screen as an app too.</p></div>
     </div>
@@ -165,6 +160,7 @@
 
   <footer class="lp-foot">
     <p><b>PostPilot</b> · Lagos, Nigeria</p>
+    <p><a href="/terms">Terms of service</a> · <a href="/privacy">Privacy policy</a> · <a href="/data-deletion">Data deletion</a></p>
     <p>© 2026 PostPilot. Built by Maxlander68.</p>
   </footer>
 </body>

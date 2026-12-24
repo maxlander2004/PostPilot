@@ -22,6 +22,10 @@ from starlette.concurrency import run_in_threadpool
 import auth
 import billing
 import ai
+import approvals
+import insights
+import limits
+import plans
 import browser_render
 import copywriter
 import crypto
@@ -91,16 +95,6 @@ def get_user_optional(request: Request) -> dict | None:
 def require_user(user: dict | None = Depends(get_user_optional)) -> dict:
     if not user:
         raise HTTPException(status_code=401, detail="Please log in.")
-    return user
-
-
-def require_paid(user: dict = Depends(require_user)) -> dict:
-    """Server-side paywall. Every paid feature depends on this."""
-    if not auth.has_access(user):
-        raise HTTPException(
-            status_code=402,
-            detail="Your free preview is locked. Pick a plan to unlock clients, video making and scheduling.",
-        )
     return user
 
 
@@ -246,6 +240,7 @@ def serialize_post(post: dict, client_name: str | None = None) -> dict:
         "error": post.get("error"),
         "attempts": post.get("attempts") or 0,
         "next_attempt_at": post.get("next_attempt_at"),
+        "approval": approvals.approval_summary(post),
         "created_at": post["created_at"],
     }
     return data
@@ -295,6 +290,17 @@ class PublishIn(BaseModel):
 
 class CheckoutIn(BaseModel):
     currency: str = "NGN"
+    plan: str = "creator"
+
+
+class ApproveIn(BaseModel):
+    action: str = ""
+    note: str = ""
+
+
+class DeleteAccountIn(BaseModel):
+    password: str = ""
+    confirm: str = ""
 
 
 class MasterCodeIn(BaseModel):
@@ -311,14 +317,34 @@ class OAuthClientIn(BaseModel):
 def landing(request: Request):
     return pages.TemplateResponse(
         name="landing.html", request=request,
-        context={"pricing": billing.prices(), "test_mode": billing.test_mode(),
-                 "simulate": billing.simulate_enabled()},
+        context={"pricing": billing.prices(), "plans": plans.public_plans(),
+                 "test_mode": billing.test_mode(), "simulate": billing.simulate_enabled()},
     )
 
 
 @app.get("/app")
 def app_page():
     return FileResponse(BASE_DIR / "static" / "app.html")
+
+
+@app.get("/terms")
+def terms_page():
+    return FileResponse(BASE_DIR / "static" / "terms.html")
+
+
+@app.get("/privacy")
+def privacy_page():
+    return FileResponse(BASE_DIR / "static" / "privacy.html")
+
+
+@app.get("/data-deletion")
+def data_deletion_page():
+    return FileResponse(BASE_DIR / "static" / "data-deletion.html")
+
+
+@app.get("/approve/{token}")
+def approve_page(token: str):
+    return FileResponse(BASE_DIR / "static" / "approve.html")
 
 
 @app.get("/api/health")
@@ -372,9 +398,9 @@ def signup(body: SignupIn, response: Response):
             raise HTTPException(status_code=409, detail="That email is already registered. Log in instead.")
         # No account becomes owner at signup. Only the master code grants owner.
         user = dict(conn.execute(
-            "INSERT INTO users(email, password_hash, name, plan, is_owner, unlimited, created_at) "
-            "VALUES(?,?,?,?,?,?,?) RETURNING *",
-            (email, auth.hash_password(body.password), body.name.strip()[:80], "locked", 0, 0, db.now_iso()),
+            "INSERT INTO users(email, password_hash, name, plan, plan_tier, is_owner, unlimited, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?) RETURNING *",
+            (email, auth.hash_password(body.password), body.name.strip()[:80], "locked", "free", 0, 0, db.now_iso()),
         ).fetchone())
         token = auth.create_session(conn, user["id"])
     set_cookie(response, token)
@@ -418,7 +444,17 @@ def logout(request: Request, response: Response):
 def me(user: dict | None = Depends(get_user_optional)):
     if not user:
         raise HTTPException(status_code=401, detail="Not logged in.")
-    return {"user": auth.public_user(user)}
+    with db.dbc() as conn:
+        return {"user": auth.public_user(user), "plan": limits.public_plan(conn, user)}
+
+
+@app.get("/api/plan")
+def get_plan(user: dict = Depends(require_user)):
+    with db.dbc() as conn:
+        plan = limits.public_plan(conn, user)
+    cfg = billing.public_config()
+    cfg["plan"] = plan
+    return cfg
 
 
 # ------------------------------------------------------------------ YouTube sign-in
@@ -436,7 +472,7 @@ def oauth_page(message: str, status_code: int = 400) -> HTMLResponse:
 
 
 @app.get("/api/oauth/youtube/start")
-def youtube_oauth_start(client_id: int, request: Request, user: dict = Depends(require_paid)):
+def youtube_oauth_start(client_id: int, request: Request, user: dict = Depends(require_user)):
     if not youtube_oauth.configured():
         raise HTTPException(status_code=404, detail="YouTube sign-in is not set up on this server.")
     with db.dbc() as conn:
@@ -476,7 +512,7 @@ def youtube_oauth_callback(request: Request, code: str = "", state: str = "", er
 
 
 @app.post("/api/oauth/youtube/disconnect")
-def youtube_oauth_disconnect(body: OAuthClientIn, user: dict = Depends(require_paid)):
+def youtube_oauth_disconnect(body: OAuthClientIn, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         c = own_client(conn, user, body.client_id)
         youtube_oauth.disconnect_client(conn, c)
@@ -500,11 +536,12 @@ def list_clients(user: dict = Depends(require_user)):
             item["post_count"] = counts["total"] or 0
             item["pending_count"] = counts["pending"] or 0
             out.append(item)
-    return {"clients": out, "access": auth.has_access(user)}
+        plan = limits.public_plan(conn, user)
+    return {"clients": out, "access": auth.has_access(user), "plan": plan}
 
 
 @app.post("/api/clients", status_code=201)
-def create_client(body: ClientIn, user: dict = Depends(require_paid)):
+def create_client(body: ClientIn, user: dict = Depends(require_user)):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Business name is required.")
@@ -515,6 +552,9 @@ def create_client(body: ClientIn, user: dict = Depends(require_paid)):
         raise HTTPException(status_code=503, detail=str(exc))
     now = db.now_iso()
     with db.dbc() as conn:
+        blocked = limits.check_client(conn, user)
+        if blocked:
+            raise HTTPException(status_code=402, detail=blocked)
         c = dict(conn.execute(
             "INSERT INTO clients(user_id, name, business_desc, niche, style, timezone, country, posting_times, "
             "platforms, accounts, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
@@ -534,7 +574,7 @@ def get_client(client_id: int, user: dict = Depends(require_user)):
 
 
 @app.put("/api/clients/{client_id}")
-def update_client(client_id: int, body: ClientIn, user: dict = Depends(require_paid)):
+def update_client(client_id: int, body: ClientIn, user: dict = Depends(require_user)):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Business name is required.")
@@ -569,20 +609,24 @@ def update_client(client_id: int, body: ClientIn, user: dict = Depends(require_p
 
 
 @app.delete("/api/clients/{client_id}")
-def delete_client(client_id: int, user: dict = Depends(require_paid)):
+def delete_client(client_id: int, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         own_client(conn, user, client_id)
-        posts = conn.execute("SELECT media_file, thumb_file FROM posts WHERE client_id=? AND user_id=?",
-                             (client_id, user["id"])).fetchall()
+        posts = conn.execute(
+            "SELECT media_file, thumb_file, media_object_key, thumb_object_key FROM posts "
+            "WHERE client_id=? AND user_id=?", (client_id, user["id"])).fetchall()
         conn.execute("DELETE FROM posts WHERE client_id=? AND user_id=?", (client_id, user["id"]))
         conn.execute("DELETE FROM clients WHERE id=? AND user_id=?", (client_id, user["id"]))
-        for p in posts:
-            for folder, f in ((db.MEDIA_DIR, p["media_file"]), (db.THUMB_DIR, p["thumb_file"])):
-                if f:
-                    try:
-                        (folder / f).unlink(missing_ok=True)
-                    except OSError:
-                        pass
+    for p in posts:
+        for folder, f in ((db.MEDIA_DIR, p["media_file"]), (db.THUMB_DIR, p["thumb_file"])):
+            if f:
+                try:
+                    (folder / f).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for key in (p["media_object_key"], p["thumb_object_key"]):
+            if key:
+                storage.delete_object(key)
     return {"ok": True}
 
 
@@ -599,9 +643,13 @@ async def client_trends(client_id: int, refresh: int = 0, user: dict = Depends(r
 # ------------------------------------------------------------------ copywriter
 
 @app.post("/api/copy")
-async def write_copy(body: CopyIn, user: dict = Depends(require_paid)):
+async def write_copy(body: CopyIn, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         c = own_client(conn, user, body.client_id)
+        if ai.ai_available():
+            blocked = limits.check_ai(conn, user)
+            if blocked:
+                raise HTTPException(status_code=402, detail=blocked)
     result = await run_in_threadpool(copywriter.write_copy, c, body.trend, body.title, body.video_idea,
                                     body.template, user)
     return result
@@ -645,7 +693,7 @@ async def make_video(
     voiceover_text: str = Form(""),
     voice: str = Form(""),
     file: UploadFile | None = File(None),
-    user: dict = Depends(require_paid),
+    user: dict = Depends(require_user),
 ):
     title = title.strip()
     if not title:
@@ -659,6 +707,9 @@ async def make_video(
             raise HTTPException(status_code=400, detail=str(exc))
     with db.dbc() as conn:
         c = own_client(conn, user, client_id)
+        blocked = limits.check_video(conn, user)
+        if blocked:
+            raise HTTPException(status_code=402, detail=blocked)
 
     run_id = secrets.token_hex(6)
     upload_path = db.UPLOAD_DIR / f"src_{run_id}.mp4"
@@ -747,6 +798,8 @@ async def make_video(
              object_keys.get("media_object_key"), object_keys.get("thumb_object_key"),
              render["duration"], render["bpm"], render["music"], "ready", db.now_iso()),
         ).fetchone())
+    if plans.plan_limits(user) is not None:
+        limits.record_video(user["id"])
     return {"post": serialize_post(post, c["name"]), "renderer": renderer, "render_note": render_note}
 
 
@@ -782,7 +835,7 @@ def get_post(post_id: int, user: dict = Depends(require_user)):
 
 
 @app.delete("/api/posts/{post_id}")
-def delete_post(post_id: int, user: dict = Depends(require_paid)):
+def delete_post(post_id: int, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         p = own_post(conn, user, post_id)
         conn.execute("DELETE FROM posts WHERE id=? AND user_id=?", (post_id, user["id"]))
@@ -792,7 +845,66 @@ def delete_post(post_id: int, user: dict = Depends(require_paid)):
                 (folder / f).unlink(missing_ok=True)
             except OSError:
                 pass
+    for key in (p.get("media_object_key"), p.get("thumb_object_key")):
+        if key:
+            storage.delete_object(key)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ approval links
+
+@app.post("/api/posts/{post_id}/approval-link")
+def create_approval_link(post_id: int, request: Request, user: dict = Depends(require_user)):
+    """Create a fresh random approval token (replaces and revokes any old link)."""
+    token = approvals.new_token()
+    with db.dbc() as conn:
+        own_post(conn, user, post_id)
+        conn.execute(
+            "UPDATE posts SET approval_token=?, approval_status='', approval_note='', "
+            "approval_decided_at=NULL, approval_revoked=0 WHERE id=? AND user_id=?",
+            (token, post_id, user["id"]),
+        )
+        p = dict(conn.execute("SELECT * FROM posts WHERE id=?", (post_id,)).fetchone())
+    base = (social.public_url() or str(request.base_url)).rstrip("/")
+    link = base + "/approve/" + token
+    return {"post": serialize_post(p), "link": link,
+            "message": "Approval link ready. Share it with the client. No login is needed."}
+
+
+@app.delete("/api/posts/{post_id}/approval-link")
+def revoke_approval_link(post_id: int, user: dict = Depends(require_user)):
+    with db.dbc() as conn:
+        own_post(conn, user, post_id)
+        conn.execute("UPDATE posts SET approval_revoked=1 WHERE id=? AND user_id=?", (post_id, user["id"]))
+        p = dict(conn.execute("SELECT * FROM posts WHERE id=?", (post_id,)).fetchone())
+    return {"post": serialize_post(p), "link": "", "message": "Approval link revoked. The old link no longer works."}
+
+
+@app.get("/api/approve/{token}")
+def public_approval_get(token: str):
+    with db.dbc() as conn:
+        try:
+            post, client_name = approvals.find_post(conn, token)
+        except approvals.ApprovalError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+    return {"post": approvals.public_post(post, client_name), "approval": approvals.public_approval(post)}
+
+
+@app.post("/api/approve/{token}")
+def public_approval_post(token: str, body: ApproveIn):
+    with db.dbc() as conn:
+        try:
+            approvals.find_post(conn, token)
+        except approvals.ApprovalError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        try:
+            post, client_name = approvals.decide(conn, token, body.action, body.note)
+        except approvals.ApprovalError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    status = post.get("approval_status") or ""
+    msg = "Approved. Thank you." if status == "approved" else "Changes requested. Thank you."
+    return {"post": approvals.public_post(post, client_name),
+            "approval": approvals.public_approval(post), "message": msg}
 
 
 @app.get("/api/posts/{post_id}/download")
@@ -813,7 +925,7 @@ def download_post(post_id: int, user: dict = Depends(require_user)):
 
 
 @app.post("/api/posts/{post_id}/schedule")
-def schedule_post(post_id: int, body: ScheduleIn, user: dict = Depends(require_paid)):
+def schedule_post(post_id: int, body: ScheduleIn, user: dict = Depends(require_user)):
     when = body.scheduled_at.strip()
     if not when:
         raise HTTPException(status_code=400, detail="Choose a date and time.")
@@ -839,7 +951,7 @@ def schedule_post(post_id: int, body: ScheduleIn, user: dict = Depends(require_p
 
 
 @app.post("/api/posts/{post_id}/publish")
-async def publish_post(post_id: int, body: PublishIn | None = None, user: dict = Depends(require_paid)):
+async def publish_post(post_id: int, body: PublishIn | None = None, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         p = own_post(conn, user, post_id)
         if body and body.platform:
@@ -875,7 +987,7 @@ def platform_label(p: str) -> str:
 
 
 @app.post("/api/posts/{post_id}/mark-posted")
-def mark_posted(post_id: int, user: dict = Depends(require_paid)):
+def mark_posted(post_id: int, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         own_post(conn, user, post_id)
         conn.execute("UPDATE posts SET status='posted_manual', published_at=? WHERE id=? AND user_id=?",
@@ -894,6 +1006,27 @@ def tray(user: dict = Depends(require_user)):
         rows = conn.execute(
             "SELECT * FROM posts WHERE user_id=? AND status='ready_to_post' ORDER BY id DESC", (user["id"],)).fetchall()
     return {"posts": [serialize_post(dict(r), names.get(r["client_id"])) for r in rows]}
+
+
+@app.get("/api/clients/{client_id}/report")
+def client_report(client_id: int, start: str = "", user: dict = Depends(require_user)):
+    with db.dbc() as conn:
+        c = own_client(conn, user, client_id)
+        try:
+            return insights.weekly_report(conn, user["id"], c, start)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/calendar")
+def get_calendar(client_id: int | None = None, month: str = "", user: dict = Depends(require_user)):
+    with db.dbc() as conn:
+        if client_id is not None:
+            own_client(conn, user, client_id)
+        try:
+            return insights.calendar(conn, user["id"], client_id, month)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/clients/{client_id}/results")
@@ -921,7 +1054,7 @@ def client_results(client_id: int, user: dict = Depends(require_user)):
 
 
 @app.post("/api/clients/{client_id}/results/refresh")
-async def refresh_results(client_id: int, user: dict = Depends(require_paid)):
+async def refresh_results(client_id: int, user: dict = Depends(require_user)):
     with db.dbc() as conn:
         c = own_client(conn, user, client_id)
         rows = [dict(r) for r in conn.execute(
@@ -989,7 +1122,19 @@ SETTINGS_KEYS = list(db.ENV_MAP.keys())
 
 @app.get("/api/settings")
 def get_settings(user: dict = Depends(require_user)):
-    base = {"master_code_set": True, "is_owner": bool(user.get("is_owner"))}
+    with db.dbc() as conn:
+        owner_row = conn.execute(
+            "SELECT 1 FROM users WHERE is_owner=1 OR unlimited=1 OR plan='owner' LIMIT 1"
+        ).fetchone()
+    has_owner = owner_row is not None
+    base = {
+        "master_code_set": True,
+        "is_owner": bool(user.get("is_owner")),
+        "owner_exists": has_owner,
+        # First-time setup: before any owner exists, the operator can enter the master code.
+        # Once an owner exists, normal users never see the master code area.
+        "allow_master_entry": (not has_owner) or bool(user.get("is_owner")),
+    }
     if not user.get("is_owner"):
         return base
     with db.dbc() as conn:
@@ -1027,6 +1172,47 @@ def put_settings(body: dict, user: dict = Depends(require_owner)):
                 raise HTTPException(status_code=503, detail=str(exc))
             saved.append(key)
     return {"ok": True, "saved": saved, "test_mode": billing.test_mode()}
+
+
+@app.post("/api/account/delete")
+def delete_account(body: DeleteAccountIn, response: Response, user: dict = Depends(require_user)):
+    """Delete the account and its data after password and typed confirmation.
+
+    Billing and payment records stay for accounting and tax. Everything else is removed.
+    """
+    if (body.confirm or "").strip().upper() != "DELETE":
+        raise HTTPException(status_code=400, detail="Type DELETE to confirm.")
+    with db.dbc() as conn:
+        wait = db.rate_limit(conn, f"delete:{user['id']}", 5, 15 * 60)
+        if wait:
+            raise too_many(wait)
+        if not auth.verify_password(body.password, user["password_hash"]):
+            raise HTTPException(status_code=403, detail="Wrong password.")
+        db.rate_clear(conn, f"delete:{user['id']}")
+        posts = conn.execute(
+            "SELECT media_file, thumb_file, media_object_key, thumb_object_key FROM posts WHERE user_id=?",
+            (user["id"],)).fetchall()
+        conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+        conn.execute("DELETE FROM posts WHERE user_id=?", (user["id"],))
+        conn.execute("DELETE FROM clients WHERE user_id=?", (user["id"],))
+        conn.execute("DELETE FROM ai_usage WHERE user_id=?", (user["id"],))
+        conn.execute("DELETE FROM video_usage WHERE user_id=?", (user["id"],))
+        conn.execute("DELETE FROM oauth_states WHERE user_id=?", (user["id"],))
+        conn.execute("DELETE FROM users WHERE id=?", (user["id"],))
+    for p in posts:
+        for folder, f in ((db.MEDIA_DIR, p["media_file"]), (db.THUMB_DIR, p["thumb_file"])):
+            if f:
+                try:
+                    (folder / f).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for key in (p["media_object_key"], p["thumb_object_key"]):
+            if key:
+                storage.delete_object(key)
+    response.delete_cookie("pp_session", path="/")
+    return {"ok": True, "deleted": True,
+            "kept": ["Billing and payment records (for accounting and tax)"],
+            "message": "Your account and data are deleted. Billing records stay for accounting and tax."}
 
 
 @app.post("/api/settings/master-code")
@@ -1067,40 +1253,51 @@ def billing_status(user: dict = Depends(require_user)):
 @app.post("/api/billing/checkout")
 async def billing_checkout(body: CheckoutIn, request: Request, user: dict = Depends(require_user)):
     currency = body.currency.upper()
+    plan_slug = (body.plan or "creator").strip().lower()
+    if plan_slug not in plans.PAID_PLANS:
+        raise HTTPException(status_code=400, detail="Choose the Creator or Business plan.")
     if currency not in ("NGN", "USD"):
         raise HTTPException(status_code=400, detail="Paystack supports NGN and USD. GBP/EUR via Paddle is coming soon.")
     if auth.is_unlimited(user):
         return {"already_unlimited": True, "message": "This account already has unlimited access."}
+    plan_name = plans.PLANS[plan_slug]["name"]
+    amount = billing.plan_price(plan_slug, currency)
     if billing.test_mode():
         msg = ("Test mode: Paystack keys are not set. Use 'Simulate payment' to test the paid flow."
                if billing.simulate_enabled() else
                "Paystack keys are not set on this server yet. Payments are not available right now.")
-        return {"test_mode": True, "currency": currency, "amount": billing.price(currency), "message": msg}
+        return {"test_mode": True, "currency": currency, "amount": amount, "plan": plan_slug, "message": msg}
     provider: billing.PaystackProvider = billing.PROVIDERS["paystack"]  # type: ignore[assignment]
     base_url = str(request.base_url).rstrip("/")
     try:
-        data = await run_in_threadpool(provider.create_checkout, user, currency, base_url)
+        data = await run_in_threadpool(provider.create_checkout, user, currency, base_url, plan_slug)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     with db.dbc() as conn:
         conn.execute(
             "INSERT INTO payments(user_id, provider, reference, currency, amount, status, plan, created_at) "
             "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-            (user["id"], "paystack", data["reference"], currency, data["amount"], "pending", "monthly", db.now_iso()),
+            (user["id"], "paystack", data["reference"], currency, data["amount"], "pending", plan_slug, db.now_iso()),
         )
-    return {"test_mode": False, **data}
+    return {"test_mode": False, "plan_name": plan_name, **data}
 
 
 @app.post("/api/billing/simulate")
 def billing_simulate(body: CheckoutIn, user: dict = Depends(require_user)):
+    plan_slug = (body.plan or "creator").strip().lower()
+    if plan_slug not in plans.PAID_PLANS:
+        raise HTTPException(status_code=400, detail="Choose the Creator or Business plan.")
     try:
         with db.dbc() as conn:
-            updated = billing.simulate_payment(conn, user, body.currency)
+            updated = billing.simulate_payment(conn, user, body.currency, plan_tier=plan_slug)
     except RuntimeError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     if not updated:
         raise HTTPException(status_code=400, detail="Could not activate the account.")
-    return {"user": auth.public_user(updated), "message": "Test payment accepted. Pro unlocked for 30 days."}
+    name = plans.plan_name(updated)
+    return {"user": auth.public_user(updated), "message": f"Test payment accepted. {name} plan is active for 30 days."}
 
 
 @app.get("/api/billing/verify")
@@ -1115,7 +1312,8 @@ def billing_verify(reference: str, user: dict = Depends(require_user)):
             # The reference belongs to another account; do not leak its state.
             current = dict(conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
             return {"user": auth.public_user(current), "message": "Payment verified for its account."}
-    return {"user": auth.public_user(updated), "message": "Payment verified. Pro is active."}
+    name = plans.plan_name(updated)
+    return {"user": auth.public_user(updated), "message": f"Payment verified. {name} plan is active."}
 
 
 @app.post("/api/billing/webhook")

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import httpx
 
 import db
+import plans
 import templates
 
 GEMINI_BASE_DEFAULT = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -34,14 +35,24 @@ SYSTEM_PROMPT = (
 )
 
 
-def monthly_limit() -> int:
-    raw = (os.environ.get("AI_MONTHLY_LIMIT") or "").strip()
-    if raw.isdigit():
-        return max(1, int(raw))
-    try:
-        return int(db.get_secret("ai_monthly_limit") or 100)
-    except Exception:
-        return 100
+def ai_available() -> bool:
+    """True when an AI provider key is configured (Gemini or Groq)."""
+    return bool(_gemini_creds() or _groq_creds())
+
+
+def monthly_limit(user=None) -> int | None:
+    """Monthly AI script limit for a user's plan. None means unlimited (owner)."""
+    if isinstance(user, dict):
+        lim = plans.plan_limits(user)
+        return None if lim is None else lim["ai"]
+    uid = _user_id(user)
+    if uid:
+        with db.dbc() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        if row:
+            lim = plans.plan_limits(dict(row))
+            return None if lim is None else lim["ai"]
+    return plans.PLANS["free"]["ai"]
 
 
 def _month_key() -> str:
@@ -74,10 +85,14 @@ def increment_usage(user_id: int | None) -> int:
     return int(row["count"]) if row else 0
 
 
-def within_limit(user_id: int | None) -> bool:
-    if not user_id:
+def within_limit(user=None) -> bool:
+    uid = _user_id(user)
+    if not uid:
         return True
-    return current_usage(user_id) < monthly_limit()
+    limit = monthly_limit(user)
+    if limit is None:
+        return True
+    return current_usage(uid) < limit
 
 
 def _user_id(user) -> int | None:
@@ -167,8 +182,8 @@ def generate_script(client, trend_title="", title="", video_idea="", template_na
     tmpl = templates.pick_template(client, template_name)
     uid = _user_id(user)
 
-    # Usage cap: if over limit, skip AI entirely.
-    ai_allowed = within_limit(uid)
+    # Usage cap: if over the plan limit, skip AI entirely.
+    ai_allowed = within_limit(user if isinstance(user, dict) else uid)
 
     trend_title = trend_title or ""
     title = title or ""

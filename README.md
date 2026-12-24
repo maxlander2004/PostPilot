@@ -18,9 +18,11 @@ For each client, PostPilot can:
 - Save finished videos to optional S3-compatible storage (Backblaze B2), and optional external
   browser rendering behind `BROWSER_RENDER_URL`. Both fall back to the current local behaviour when unset.
 - Show a results page per client (counts by status, views/likes/comments when stats are connected).
-- Bill monthly in NGN and USD with Paystack. Without keys it runs in test mode.
+- Sell three plans with server-side limits (Free, Creator NGN 3,000 a month, Business NGN 10,000 a month) with Paystack. Without keys it runs in test mode.
+- Send read-only client approval links (Approve / Request changes, no login), show a month calendar per client and make a light weekly report per client.
+- Keep Terms, Privacy and a data deletion page. Confirmed deletion really removes the account data; billing records stay.
 
-All paid checks are on the server. A locked account gets HTTP 402 and a paywall on the page.
+All plan limits and paid checks are on the server. A blocked request gets HTTP 402 with a plain message that names the limit and how to upgrade. A plan that drops or expires never deletes data.
 
 ## Quick start
 
@@ -40,7 +42,7 @@ Open <http://localhost:3000> for the landing page, or <http://localhost:3000/app
 
 ### Owner account and backup code
 
-- New accounts always start on the free preview. Signing up does not make an account owner.
+- New accounts always start on the Free plan (1 client, 3 videos a month, 10 AI scripts a month). Signing up does not make an account owner.
 - Only the secret **master code** grants owner access: enter it in the app under **Settings →
   Master code** (or `POST /api/settings/master-code`). That account then has owner access
   (unlimited, never billed) and can open server settings.
@@ -74,10 +76,54 @@ When `PAYSTACK_SECRET_KEY` is empty, billing is in labelled **test mode** and no
 `POSTPILOT_DEV_MODE` unset or `0`. When a Paystack secret key is present, test mode is off and the
 simulate endpoint refuses to work.
 
+### Plans and limits (Phase 4)
+
+| Plan | Price | Clients | Videos a month | AI scripts a month |
+| --- | --- | --- | --- | --- |
+| Free | NGN 0 | 1 | 3 | 10 |
+| Creator | NGN 3,000 a month | 5 | 30 | 100 |
+| Business | NGN 10,000 a month | 25 | 150 | 500 |
+| Owner (master code) | Free | unlimited | unlimited | unlimited |
+
+- Every check is on the server: adding a client, making a video (Maker) and AI copy (`/api/copy`
+  when an AI key is set). A blocked request gets HTTP 402 and the app shows a plain message that
+  names the limit and the upgrade, for example: "Free plan allows 1 client. Upgrade to Creator
+  for 5 clients."
+- Video usage is counted per calendar month (UTC) in `video_usage`; AI scripts use `ai_usage`.
+- When a plan expires or is cancelled, the account drops to Free limits. Saved clients, posts,
+  videos and captions are **never deleted**; only new work over the limit is blocked.
+- Paid accounts from before the three plans (raw `plan='active'` with no paid tier) keep
+  Business limits.
+- Paystack checkout takes a plan slug (`creator` or `business`), amount 3,000 or 10,000 NGN, and
+  uses the plan code from `PAYSTACK_PLAN_CREATOR` / `PAYSTACK_PLAN_BUSINESS` (or the owner
+  Settings page). If a code is missing, checkout says which env var to set and does not charge.
+
+**Approval links.** On any post in Posts & results, press **Approval link**. The app shows the
+full link (`/approve/<token>`). The client opens it with no login and sees a read-only preview
+(video or thumbnail, caption, hashtags, description) with **Approve** and **Request changes**.
+The answer and note show in the owner app and on the approval page. **New link** replaces the
+token (old link stops working) and **Revoke** kills it. Tokens are 32 random bytes from
+`secrets.token_urlsafe` (about 43 characters) and the public API returns only the post preview.
+
+**Calendar.** Each client has a **Calendar** tab: a phone-friendly month grid with scheduled,
+posted and failed posts. Tap a day to list that day's posts.
+
+**Weekly report.** Each client has a **Report** tab: posts made, videos made, posts failed, the
+top post by views (when stats exist), and a plain summary. It is a light database read (no AI,
+no external calls).
+
+**Legal and data.** Pages at `/terms`, `/privacy` and `/data-deletion`. In the app, **Settings →
+Delete my account and data** needs your password and the typed word `DELETE`. It deletes the
+account, sessions, clients, posts, media files, connected tokens, usage counts and pending
+sign-in states. Billing and payment rows stay for accounting and tax. Normal users never see
+API keys or the master code area; once an owner exists, the master code box is hidden from
+everyone else.
+
 ### Cancelled subscriptions
 
 When Paystack sends `subscription.disable` or `subscription.notcreate`, the account keeps access
-until `plan_expires_at`. After that date it is locked.
+until `plan_expires_at`. After that date the account drops to Free limits (raw plan set to
+`locked`) and its data is kept.
 
 ## Deploy on Render
 
@@ -160,12 +206,12 @@ the environment. Never commit real keys.
    verification.
 2. Developers → API Keys: copy the **Secret key** (`sk_live_…` or `sk_test_…`) and the
    **Public key** (`pk_…`).
-3. Subscriptions → Plans: create a monthly plan in **NGN** (default price 5,000) and, if
-   enabled on your account, a monthly plan in **USD** (default price 5). Copy each plan code
-   (`PLN_…`).
+3. Subscriptions → Plans: create two monthly plans in **NGN**: **Creator** at **3,000** and
+   **Business** at **10,000**. Copy each plan code (`PLN_…`).
 4. Settings → API Keys & Webhooks: set the webhook URL to `https://YOUR-DOMAIN/api/billing/webhook`.
-5. Keys to supply: `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_PLAN_NGN`,
-   `PAYSTACK_PLAN_USD` (optional: `PRICE_NGN`, `PRICE_USD`).
+5. Keys to supply: `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_PLAN_CREATOR`,
+   `PAYSTACK_PLAN_BUSINESS`. Legacy `PAYSTACK_PLAN_NGN` / `PAYSTACK_PLAN_USD` still work for old
+   single-plan checkouts.
 6. Set `POSTPILOT_PUBLIC_URL` to your HTTPS URL and `POSTPILOT_SECURE_COOKIES=1` on HTTPS.
 
 Paystack verifies payments in two ways: the return page calls `/api/billing/verify`, and the
@@ -336,8 +382,9 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
 | `MASTER_CODE` | Master code. Entering it makes an account the owner. Generated and saved to `data/master_code.txt` if empty (never logged). |
 | `PAYSTACK_SECRET_KEY` | Paystack secret key. Empty = test mode. |
 | `PAYSTACK_PUBLIC_KEY` | Paystack public key. |
-| `PAYSTACK_PLAN_NGN`, `PAYSTACK_PLAN_USD` | Monthly Paystack plan codes (optional). |
-| `PRICE_NGN`, `PRICE_USD` | Optional monthly price overrides. Built-in defaults are 5000 and 5, set in one place: `billing.py` `DEFAULT_PRICES`. |
+| `PAYSTACK_PLAN_CREATOR`, `PAYSTACK_PLAN_BUSINESS` | Recurring monthly Paystack plan codes for Creator (NGN 3,000) and Business (NGN 10,000). From Paystack Dashboard → Subscriptions → Plans. |
+| `PAYSTACK_PLAN_NGN`, `PAYSTACK_PLAN_USD` | Legacy single-plan codes, kept for old checkouts (optional). |
+| `PRICE_NGN`, `PRICE_USD` | Legacy price overrides for the old single-plan path. Plan prices live in `plans.py`: Free 0, Creator 3,000, Business 10,000. |
 | `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Optional AI script writer (Gemini OpenAI-compatible endpoint). |
 | `GROQ_API_KEY`, `PEXELS_API_KEY` | Optional Groq fallback and Pexels footage (off without keys). |
 | `YOUTUBE_API_KEY`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_ACCESS_TOKEN` | YouTube trends, stats and owner-only manual token. |
@@ -352,26 +399,30 @@ page. The billing fields `PADDLE_API_KEY` and `PADDLE_WEBHOOK_SECRET` already ex
 
 ## Using the app
 
-1. **Landing page** (`/`): features, pricing (NGN and USD monthly), test-mode note, sign-up link.
-2. **Sign up / log in** (`/app`). New accounts start on the free preview. Enter the master code
-   in Settings to make your account the owner.
+1. **Landing page** (`/`): features, three plans (Free, Creator, Business), test-mode note,
+   sign-up link and links to Terms, Privacy and Data deletion.
+2. **Sign up / log in** (`/app`). New accounts start on the Free plan (1 client, 3 videos a
+   month, 10 AI scripts a month). The first account can enter the master code under **Settings
+   → First-time owner setup**; after an owner exists, normal users do not see that area.
 3. **Clients**: add a client with name, description, niche, brand voice, posting times, timezone,
-   country and platforms. Paid users can add, edit and delete clients.
+   country and platforms. The plan banner shows clients, videos and AI scripts used this month.
 4. **Trends**: open a client and press **Find trends**. You get sources, why each trend is
    rising, a video idea and a music pick.
 5. **Maker**: choose a trend, edit the title and caption, pick a source (free sample clip or your
    own upload), length (15-30s), music (auto, generated beat, or a music URL) and beat cuts.
    PostPilot writes copy for all three platforms if you did not already write it.
 6. **Posts**: view the video, copy, schedule a time, **Publish now**, **Mark as posted**, or
-   download the MP4.
-7. **Ready to post tray**: posts that could not be published automatically (no connected account,
+   download the MP4. Create or revoke a client **approval link** here.
+7. **Calendar / Report** (inside a client): a month view per client (tap a day for its posts)
+   and a simple weekly report (posts made, videos made, failed, top post, plain summary).
+8. **Ready to post tray**: posts that could not be published automatically (no connected account,
    or the platform refused) wait here with the video and copy for manual posting.
-8. **Results** (inside a client): status counts and stats. **Refresh stats** pulls views, likes
+9. **Results** (inside a client): status counts and stats. **Refresh stats** pulls views, likes
    and comments for published posts when the platform token allows it.
-9. **Settings** (owner only): server credentials, prices and the master code box. Secret values
-   are masked. Enter `-` to clear a saved value.
-10. **Pricing**: shows the active plan, prices, test mode, **Simulate payment** (local dev mode
-    only), and Paystack checkout when keys are set.
+10. **Plans** (`#/pricing`): the three plans, this month's usage, test mode, **Simulate payment**
+    (local dev mode only), and Paystack checkout when keys are set.
+11. **Settings**: your account and plan link, legal pages, **Delete my account and data**, and
+    (owner only) server credentials with masked secrets. Enter `-` to clear a saved value.
 
 ## Files
 
@@ -381,7 +432,11 @@ db.py              SQLite/Postgres adapter, schema, data folders, server-side se
 crypto.py          Fernet encryption for stored social tokens + one-time plaintext migration
 net.py             URL safety check that blocks internal/private addresses
 auth.py            Password hashing, sessions, plan labels
-billing.py         Paystack provider, Paddle placeholder, verify and webhook handling
+billing.py         Paystack provider (Creator/Business plan codes), Paddle placeholder, verify and webhook handling
+plans.py           Three plans, prices and limits, effective plan resolution (owner, paid, free)
+limits.py          Server-side client, video and AI script limit checks, usage counts, public plan state
+approvals.py       Approval link tokens, public preview, Approve / Request changes decisions
+insights.py        Month calendar grouping and light weekly report per client
 trends.py          Trends from Google/Reddit/YouTube + curated ideas + music picks
 copywriter.py      Per-platform copy: template, or AI when a key is set
 maker.py           ffmpeg video maker, title/caption overlays, beat generator, optional worker route
@@ -393,6 +448,10 @@ browser_render.py  Optional browser render worker client behind BROWSER_RENDER_U
 static/landing.html  Landing page (Jinja2)
 static/app.html      App shell
 static/app.js        App logic (hash router, no build step)
+static/approve.html  Read-only client approval page (no login)
+static/terms.html    Terms of service page
+static/privacy.html  Privacy policy page
+static/data-deletion.html  Data deletion steps page
 static/styles.css    Mobile-first styles
 static/img/          Logo and icons (logo.jpg, logo.png, icon-192.png, icon-512.png,
                      favicon.png, favicon-32.png)
@@ -448,12 +507,35 @@ fallback, serialized links and download redirect; browser worker off/on mode in 
 mocked worker request, worker error, Maker choosing the worker, and fallback to ffmpeg.
 All tests passed on SQLite and on a local Postgres 16 server (**23 passed each**).
 
+Phase 4 tests are in `tests/test_phase4.py` and cover: the three plans and prices, Free client
+limit blocked on the server (402 with a plain message), upgrade to Creator/Business limits and a
+plan drop that keeps all data while blocking new work over the limit, legacy paid accounts
+keeping Business limits, owner free/unlimited access, video and AI script limits (AI blocked
+only when an AI key is configured), Paystack checkout using `PAYSTACK_PLAN_CREATOR` /
+`PAYSTACK_PLAN_BUSINESS` (mock HTTP, amounts 3000/10000 NGN, missing-code message), verify and
+webhook activation by plan with underpayment and repeat-verify guards, cancellation dropping to
+Free after expiry, approval links (random token, read-only public preview with no secrets,
+Approve, Request changes with note, shown in the owner app, new link invalidates the old one,
+revoke, cross-account refusal), calendar grouping and client filter, weekly report counts, top
+post and summary with and without views data, legal pages, settings/master-code privacy for
+normal users, and real confirmed account deletion (account, clients, posts, media files, usage
+and sessions removed; billing records and server settings kept; other accounts untouched).
+All tests (Phases 1 to 4) passed on SQLite and on a local Postgres 16 server (**34 passed each**).
+
 Known limits in this build:
 
 - Not tested against a real Neon database: Neon requires TLS and uses a pooled host. The local
   Postgres test used a Unix socket without TLS. The same `psycopg` driver and URL format are used.
 - No migration of old SQLite rows into Postgres. A Neon database starts empty.
 
+- Phase 4 limits, approvals, calendar, reports, legal pages and account deletion were tested by
+  HTTP API tests. A browser preview check opened the landing page, signed up on Free, saw the
+  plan usage banner, calendar (31 days, tap a day), weekly report (counts, top post, summary),
+  pricing (three plans, Simulate Creator payment -> Creator active), created an approval link,
+  answered Request changes then Approve on the no-login approval page, and saw "Client approved"
+  in the owner app. No real phone screen was checked in this phase. No real Paystack plan codes
+  or live card payment were tested; checkout and verify used a mocked Paystack response, and the
+  webhook used a locally signed event.
 - No real YouTube upload and no real Google sign-in were tested. The token exchange, refresh
   and upload adapter were mocked; no Google client ID or channel was supplied.
 - No real Upstash QStash call was made. Cron calls were tested with local HTTP requests and a

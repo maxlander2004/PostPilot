@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4f46e5">
+  <title>PostPilot — Privacy policy</title>
+  <link rel="icon" type="image/png" href="/static/img/favicon.png">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="legal-nav">
+    <a class="brand" href="/"><img class="logo" src="/static/img/logo.png" alt="PostPilot logo"><span>PostPilot</span></a>
+    <a class="btn ghost small" href="/app">Open app</a>
+  </header>
+  <main class="legal-wrap">
+    <h1>Privacy policy</h1>
+    <p class="small muted">Last updated: 24 December 2026</p>
+
+    <div class="card">
+      <h2 style="margin-top:0">What we store</h2>
+      <ul>
+        <li><b>Your account:</b> email, your name if you give it, and a hashed password. The password itself is never stored.</li>
+        <li><b>Client profiles:</b> business name, what they sell, topic, writing style, timezone, country, posting times and platforms.</li>
+        <li><b>Posts and media:</b> video files, thumbnails, titles, captions, hashtags, schedules, approval answers and basic stats (views, likes, comments) when a platform gives them.</li>
+        <li><b>Connected account tokens:</b> social platform access and refresh tokens you add for a client. They are encrypted in the database with a server key and are never sent back to the browser in full.</li>
+        <li><b>Payments:</b> Paystack references, currency, amount, status, plan and date. Card details are handled by Paystack; PostPilot never sees or stores them.</li>
+        <li><b>Usage counts:</b> monthly counts of videos and AI scripts, so plan limits can be checked on the server.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">How we use it</h2>
+      <p>Only to run the service: log you in, find trends for your client's topic, make videos and captions, schedule and publish posts, show results, calendar and weekly reports, check plan limits and process payments.</p>
+      <p>We do not sell your data. We do not show ads. Server API keys and the owner master code are never shown to normal users and are never written to the server log.</p>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">Who receives data</h2>
+      <ul>
+        <li><b>Social platforms</b> (TikTok, Instagram, YouTube): the post content and tokens you ask PostPilot to publish with, and the stats they return.</li>
+        <li><b>Paystack:</b> your email and payment details when you pay.</li>
+        <li><b>Optional services the server operator turns on:</b> AI copy provider (your client's profile text and video idea), stock footage provider, object storage, the server host and database host.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">Approval links</h2>
+      <p>An approval link has a long random token. Anyone with the link can read that one post and send an answer, with no login. The page does not show your email, other clients, API keys or account details. You can revoke a link or make a new one at any time; the old link then stops working.</p>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">How long we keep data</h2>
+      <p>Your account data stays while your account exists. When you delete your account, your account, clients, posts, videos, captions, connected tokens and usage counts are deleted. Billing and payment records stay for accounting and tax. You can delete your account in the app under <b>Settings → Delete my account and data</b>; the steps are on the <a href="/data-deletion">data deletion page</a>.</p>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">Your choices</h2>
+      <p>You can edit or delete a client or a post at any time in the app. You can revoke approval links. You can delete your whole account. For other questions about your data, contact the person who runs this PostPilot server.</p>
+    </div>
+
+    <p class="legal-foot"><a href="/">Home</a> · <a href="/terms">Terms of service</a> · <a href="/data-deletion">Data deletion</a></p>
+  </main>
+</body>
+</html>

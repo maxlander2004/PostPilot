@@ -15,7 +15,9 @@ if str(ROOT) not in sys.path:
 SESSION_KEY = Fernet.generate_key().decode()
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="postpilot-tests-"))
 os.environ.setdefault("TOKEN_ENCRYPTION_KEY", SESSION_KEY)
-for _name in ("POSTPILOT_DEV_MODE", "MASTER_CODE", "PAYSTACK_SECRET_KEY", "POSTPILOT_OWNER_EMAILS"):
+for _name in ("POSTPILOT_DEV_MODE", "MASTER_CODE", "PAYSTACK_SECRET_KEY", "POSTPILOT_OWNER_EMAILS",
+              "PAYSTACK_PLAN_CREATOR", "PAYSTACK_PLAN_BUSINESS", "PAYSTACK_PLAN_NGN", "PAYSTACK_PLAN_USD",
+              "PRICE_NGN", "PRICE_USD"):
     os.environ.pop(_name, None)
 
 import pytest  # noqa: E402
@@ -38,6 +40,9 @@ def clean_env(monkeypatch):
     monkeypatch.delenv("PAYSTACK_SECRET_KEY", raising=False)
     monkeypatch.delenv("MASTER_CODE", raising=False)
     monkeypatch.delenv("POSTPILOT_OWNER_EMAILS", raising=False)
+    for _k in ("PAYSTACK_PLAN_CREATOR", "PAYSTACK_PLAN_BUSINESS", "PAYSTACK_PLAN_NGN", "PAYSTACK_PLAN_USD",
+               "PRICE_NGN", "PRICE_USD"):
+        monkeypatch.delenv(_k, raising=False)
     monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", SESSION_KEY)
     assert crypto.key_configured()
     assert billing.test_mode()

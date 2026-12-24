@@ -137,6 +137,47 @@ def put_object(key: str, data: bytes, content_type: str = "application/octet-str
         return False
 
 
+def delete_object(key: str) -> bool:
+    """Best-effort delete of one object (used when a post or account is deleted)."""
+    if not configured() or not key:
+        return False
+    try:
+        host = _host()
+        amz_date, datestamp = _amz_now()
+        uri = _uri(key)
+        empty_hash = hashlib.sha256(b"").hexdigest()
+        headers = {
+            "host": host,
+            "x-amz-content-sha256": empty_hash,
+            "x-amz-date": amz_date,
+        }
+        signed_headers = ";".join(sorted(headers))
+        canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in sorted(headers))
+        canonical_request = f"DELETE\n{uri}\n\n{canonical_headers}\n{signed_headers}\n{empty_hash}"
+        scope = f"{datestamp}/{region()}/s3/aws4_request"
+        string_to_sign = (
+            "AWS4-HMAC-SHA256\n"
+            f"{amz_date}\n{scope}\n"
+            + hashlib.sha256(canonical_request.encode("utf-8")).hexdigest()
+        )
+        authorization = (
+            f"AWS4-HMAC-SHA256 Credential={key_id()}/{scope}, "
+            f"SignedHeaders={signed_headers}, Signature={_signature(string_to_sign, datestamp)}"
+        )
+        r = httpx.delete(
+            f"https://{host}{uri}",
+            headers={
+                "x-amz-content-sha256": empty_hash,
+                "x-amz-date": amz_date,
+                "Authorization": authorization,
+            },
+            timeout=30,
+        )
+        return r.status_code < 300
+    except Exception:
+        return False
+
+
 def presigned_get(key: str, expires: int = MAX_PRESIGN_SECONDS) -> str:
     """Return a signed GET URL for a private bucket, or an empty string."""
     if not configured() or not key:

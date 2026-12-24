@@ -58,12 +58,17 @@ services:
         sync: false
       - key: PAYSTACK_PUBLIC_KEY
         sync: false
+      # Phase 4 plans: Free, Creator (NGN 3,000/month) and Business (NGN 10,000/month).
+      # Create the two monthly plans in Paystack and paste the plan codes here.
+      - key: PAYSTACK_PLAN_CREATOR
+        sync: false
+      - key: PAYSTACK_PLAN_BUSINESS
+        sync: false
+      # Legacy codes (optional, for old checkouts).
       - key: PAYSTACK_PLAN_NGN
         sync: false
       - key: PAYSTACK_PLAN_USD
         sync: false
-      # Monthly prices: 5000 NGN and 5 USD by default (billing.py DEFAULT_PRICES).
-      # Optional overrides: PRICE_NGN and PRICE_USD.
     # Persistent disk (paid only on Render). Uncomment to keep the database,
     # media and master code across restarts and deploys, or add a disk in the
     # dashboard with mount path /var/data.

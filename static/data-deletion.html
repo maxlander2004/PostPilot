@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4f46e5">
+  <title>PostPilot — Data deletion</title>
+  <link rel="icon" type="image/png" href="/static/img/favicon.png">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="legal-nav">
+    <a class="brand" href="/"><img class="logo" src="/static/img/logo.png" alt="PostPilot logo"><span>PostPilot</span></a>
+    <a class="btn ghost small" href="/app">Open app</a>
+  </header>
+  <main class="legal-wrap">
+    <h1>Delete your account and data</h1>
+    <p class="small muted">Last updated: 24 December 2026</p>
+
+    <div class="card">
+      <h2 style="margin-top:0">How to delete your data</h2>
+      <ol>
+        <li>Log in to the app.</li>
+        <li>Open <b>Settings</b>.</li>
+        <li>Open <b>Delete my account and data</b>.</li>
+        <li>Enter your password and type <b>DELETE</b> to confirm.</li>
+        <li>Tap <b>Delete my account</b>.</li>
+      </ol>
+      <p>The deletion happens at once. You are logged out and your account is removed. You cannot undo it.</p>
+      <p><a class="btn small" href="/app#/settings">Open Settings</a></p>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">What is deleted</h2>
+      <ul>
+        <li>Your account: email, name, hashed password and plan state.</li>
+        <li>Your sessions (you are logged out on every device).</li>
+        <li>All client profiles and their connected account tokens.</li>
+        <li>All posts, captions, hashtags, approval links and approval answers.</li>
+        <li>Your video files and thumbnails on the server disk, and in the Backblaze B2 bucket when storage is turned on (best effort).</li>
+        <li>Monthly usage counts for videos and AI scripts, and pending YouTube sign-in states.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">What stays</h2>
+      <ul>
+        <li><b>Billing and payment records:</b> Paystack references, currency, amount, status, plan and date stay in the payments table for accounting and tax. They are not shown to other users.</li>
+        <li>Server-wide settings and API keys belong to the server, not to your account, and stay.</li>
+        <li>A post that was already published to TikTok, Instagram or YouTube stays on that platform. Delete it there if you want it removed.</li>
+        <li>Backup copies, if the server operator keeps any, are replaced on the normal backup cycle.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">Cannot log in?</h2>
+      <p>If you cannot log in, ask the person who runs this PostPilot server to delete your account for you. You can also delete single clients and posts in the app without deleting your whole account.</p>
+    </div>
+
+    <p class="legal-foot"><a href="/">Home</a> · <a href="/terms">Terms of service</a> · <a href="/privacy">Privacy policy</a></p>
+  </main>
+</body>
+</html>

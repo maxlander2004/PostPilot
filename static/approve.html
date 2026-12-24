@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="robots" content="noindex, nofollow">
+  <title>PostPilot — Client review</title>
+  <link rel="icon" type="image/png" href="/static/img/favicon.png">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="legal-nav">
+    <a class="brand" href="/"><img class="logo" src="/static/img/logo.png" alt="PostPilot logo"><span>PostPilot</span></a>
+    <span class="chip brand">Client review</span>
+  </header>
+  <main class="apv-wrap" id="apv"><div class="card empty">Loading…</div></main>
+  <script>
+  (function () {
+    'use strict';
+    var token = decodeURIComponent((location.pathname.split('/').filter(Boolean).pop() || ''));
+    var root = document.getElementById('apv');
+    var last = null;
+
+    function esc(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+    function pName(p) { return { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube', x: 'X' }[p] || p || ''; }
+    function fmtDT(iso) {
+      if (!iso) return '';
+      var d = new Date(iso);
+      if (isNaN(d)) return iso;
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) + ', ' +
+        d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    }
+    function showError(msg) {
+      root.innerHTML = '<div class="card"><div class="banner err" style="margin:0">' + esc(msg) + '</div>' +
+        '<p class="small muted" style="margin-top:12px">Ask the person who sent this link for a new approval link.</p></div>';
+    }
+
+    function render(data, message) {
+      last = data;
+      var p = data.post || {}, a = data.approval || {};
+      var statusHtml = a.status === 'approved'
+        ? '<div class="banner ok"><b>Approved.</b> The owner can see your answer' + (a.decided_at ? ' (' + esc(fmtDT(a.decided_at)) + ')' : '') + '.</div>'
+        : a.status === 'changes'
+          ? '<div class="banner warn"><b>Changes requested.</b>' + (a.note ? ' Your note: ' + esc(a.note) : '') + '</div>'
+          : '<div class="banner info">Please check this post, then tap <b>Approve</b> or <b>Request changes</b>.</div>';
+      var media = '';
+      if (p.media_url) {
+        media = '<div class="video-frame" style="margin-top:12px"><video controls playsinline preload="metadata"' +
+          (p.thumb_url ? ' poster="' + esc(p.thumb_url) + '"' : '') + ' src="' + esc(p.media_url) + '"></video></div>';
+      } else if (p.thumb_url) {
+        media = '<img class="apv-media" style="margin-top:12px" src="' + esc(p.thumb_url) + '" alt="Post preview">';
+      }
+      var showNote = a.status === 'changes' ? '' : ' hidden';
+      root.innerHTML =
+        '<div class="card">' +
+          '<div class="row between"><span class="chip brand">' + esc(p.client_name || 'Client review') + '</span>' +
+          '<span class="chip">' + esc(pName(p.platform)) + '</span></div>' +
+          '<h1 style="margin-top:10px">' + esc(p.title || 'Post preview') + '</h1>' +
+          (p.scheduled_at ? '<p class="small muted">Scheduled: ' + esc(fmtDT(p.scheduled_at)) + '</p>' : '') +
+          (p.published_at ? '<p class="small muted">Posted: ' + esc(fmtDT(p.published_at)) + '</p>' : '') +
+          media +
+          (p.caption ? '<h3 style="margin-top:14px">Caption</h3><div class="copybox">' + esc(p.caption) + '</div>' : '') +
+          (p.hashtags ? '<div class="copybox">' + esc(p.hashtags) + '</div>' : '') +
+          (p.description ? '<h3>Description</h3><div class="copybox">' + esc(p.description) + '</div>' : '') +
+          '<p class="hint" style="margin-top:10px">This page is read-only. No login is needed. You can only read the post and send your answer.</p>' +
+        '</div>' +
+        '<div class="card">' +
+          '<h3>Your answer</h3>' + statusHtml +
+          '<div class="apv-actions">' +
+            '<button class="btn" id="okBtn" type="button">✓ Approve</button>' +
+            '<button class="btn ghost" id="chgBtn" type="button">Request changes</button>' +
+          '</div>' +
+          '<div id="noteBox" class="apv-note' + showNote + '">' +
+            '<div class="field"><label for="note">What should change? (optional)</label>' +
+            '<textarea id="note" maxlength="500" placeholder="e.g. Change the title, show the price, shorter caption">' + esc(a.note || '') + '</textarea></div>' +
+            '<button class="btn block" id="sendChg" type="button">Send request</button>' +
+          '</div>' +
+          '<p id="apvMsg" class="small" style="margin:10px 0 0;font-weight:600">' + esc(message || '') + '</p>' +
+        '</div>';
+      var okBtn = document.getElementById('okBtn');
+      var chgBtn = document.getElementById('chgBtn');
+      var noteBox = document.getElementById('noteBox');
+      var sendChg = document.getElementById('sendChg');
+      var msg = document.getElementById('apvMsg');
+      function disable(on) { [okBtn, chgBtn, sendChg].forEach(function (b) { if (b) b.disabled = on; }); }
+      function send(action, note) {
+        disable(true);
+        msg.textContent = 'Sending…';
+        fetch('/api/approve/' + encodeURIComponent(token), {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: action, note: note || '' })
+        }).then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            if (!res.ok) throw new Error((data && data.detail) || 'Could not send your answer.');
+            return data;
+          });
+        }).then(function (data) { render(data, data.message || 'Saved.'); })
+        .catch(function (e) {
+          disable(false);
+          var d = e && e.message ? e.message : 'Could not send your answer.';
+          if (/revoked|not valid/i.test(d)) showError(d);
+          else msg.textContent = d;
+        });
+      }
+      okBtn.onclick = function () { send('approve', ''); };
+      chgBtn.onclick = function () { noteBox.classList.toggle('hidden'); document.getElementById('note').focus(); };
+      sendChg.onclick = function () { send('changes', document.getElementById('note').value || ''); };
+    }
+
+    if (!token) { showError('This approval link is not valid or was revoked.'); return; }
+    fetch('/api/approve/' + encodeURIComponent(token), { credentials: 'same-origin' })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (!res.ok) throw new Error((data && data.detail) || 'This approval link is not valid or was revoked.');
+          return data;
+        });
+      })
+      .then(function (data) { render(data, ''); })
+      .catch(function (e) { showError(e && e.message ? e.message : 'This approval link is not valid or was revoked.'); });
+  })();
+  </script>
+</body>
+</html>
